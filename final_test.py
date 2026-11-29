@@ -4,7 +4,8 @@ FINAL TEST - Binance USDT-M futures BTCUSDT, last 365 days.
 
 Days tested : only days where BTC rose 3% or more above that day's
               opening price (Binance day = 05:30 IST to 05:29 IST).
-Levels      : +3%, +4% ... +10% of the opening price (frozen for the day).
+Levels      : +3%, +4%, +5% ... with NO upper limit (as high as price goes),
+              all from the opening price (frozen for the day).
               +1% and +2% are NOT traded.
 Entry       : LONG only, and only when price CROSSES the level UPWARD
               (comes from below). Touching it on the way down = no trade.
@@ -30,7 +31,7 @@ WALLET = 1000.0
 MARGIN = 100.0
 LEVERAGE = 10
 NOTIONAL = MARGIN * LEVERAGE
-FIRST_STEP, LAST_STEP = 3, 10
+FIRST_STEP = 3            # no upper limit: levels go as high as the day goes
 MIN_RISE = 3.0
 FEE_RATE = 0.0005
 DAYS_BACK = 365
@@ -64,12 +65,12 @@ def minute_candles(day_ms):
     return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
 
 
-def build_levels(base, tp_pct, sl_pct):
+def build_levels(base, tp_pct, sl_pct, last_step):
     return [{"step": i,
              "entry": base * (1 + i / 100),
              "tp": base * (1 + (i + tp_pct) / 100),
              "sl": base * (1 + (i - sl_pct) / 100)}
-            for i in range(FIRST_STEP, LAST_STEP + 1)]
+            for i in range(FIRST_STEP, last_step + 1)]
 
 
 def finish(tr, result):
@@ -86,9 +87,12 @@ def finish(tr, result):
 
 
 def simulate(candles, base, tp_pct, sl_pct):
-    levels = build_levels(base, tp_pct, sl_pct)
+    day_high = max(k[2] for k in candles)
+    last_step = max(FIRST_STEP, int((day_high / base - 1) * 100) + 1)
+    levels = build_levels(base, tp_pct, sl_pct, last_step)
     open_tr, trades = {}, []
     prev_close = base
+    max_open = 0
     for (t, o, h, l, c) in candles:
         closed_now = set()
         # exits for trades opened in earlier minutes
@@ -113,12 +117,13 @@ def simulate(candles, base, tp_pct, sl_pct):
                     finish(tr, "BOTH" if (hit_tp and hit_sl) else ("TP" if hit_tp else "SL"))
                 else:
                     open_tr[s] = tr
+        max_open = max(max_open, len(open_tr))
         prev_close = c
     last_close = candles[-1][4]
     for tr in open_tr.values():
         tr["result"] = "OPEN"
         tr["pnl"] = tr["pnl_best"] = NOTIONAL * (last_close / tr["lv"]["entry"] - 1)
-    return trades
+    return trades, max_open
 
 
 def main():
@@ -146,7 +151,7 @@ def main():
     last = datetime.fromtimestamp((end_ms - DAY_MS) / 1000, timezone.utc).date()
     p(f"BTCUSDT futures | {first} to {last} | {len(days)} days checked")
     p(f"Days with 3%+ rise: {len(big)}")
-    p("Levels +3% to +10% | LONG on upward cross only | $100 x 10x")
+    p("Levels +3% and above (no limit) | LONG on upward cross | $100 x 10x")
     p("   ".join(f"{n} = TP {tp}%/SL {sl}%" for n, tp, sl in METHODS))
     p("")
     single = len(METHODS) == 1
@@ -158,7 +163,7 @@ def main():
     p("-" * len(head))
 
     stats = {m[0]: {"trades": 0, "TP": 0, "SL": 0, "BOTH": 0, "OPEN": 0,
-                    "pnl": 0.0, "best_pnl": 0.0, "days": []} for m in METHODS}
+                    "pnl": 0.0, "best_pnl": 0.0, "days": [], "max_open": 0, "max_open_day": None} for m in METHODS}
     warnings = []
     for day_ms, rise in big:
         d = datetime.fromtimestamp(day_ms / 1000, timezone.utc).date()
@@ -168,7 +173,7 @@ def main():
         base = candles[0][1]
         row = []
         for name, tp, sl in METHODS:
-            trades = simulate(candles, base, tp, sl)
+            trades, day_max_open = simulate(candles, base, tp, sl)
             st = stats[name]
             day_pnl = sum(t["pnl"] for t in trades)
             st["trades"] += len(trades)
@@ -177,6 +182,8 @@ def main():
             st["pnl"] += day_pnl
             st["best_pnl"] += sum(t["pnl_best"] for t in trades)
             st["days"].append((d, day_pnl, len(trades)))
+            if day_max_open > st["max_open"]:
+                st["max_open"], st["max_open_day"] = day_max_open, d
             row.append(day_pnl)
         if single:
             st = stats[METHODS[0][0]]
@@ -207,6 +214,9 @@ def main():
         p(f"P/L no fee : {st['pnl']:>+9.2f}  -> wallet {WALLET + st['pnl']:,.2f}")
         if st["BOTH"]:
             p(f"  (if BOTH = win: {st['best_pnl']:+.2f})")
+        mo = st["max_open"]
+        flag = "OK" if mo * MARGIN <= WALLET else "NOT ENOUGH - wallet too small!"
+        p(f"Max open   : {mo} trades together on {st['max_open_day']} (margin ${mo * MARGIN:,.0f}) {flag}")
         p(f"Fees       : {-fees:>+9.2f}  ({n} trades x ${NOTIONAL * FEE_RATE * 2:.2f})")
         p(f"P/L + fees : {net:>+9.2f}  -> wallet {WALLET + net:,.2f}")
         if trade_days:
