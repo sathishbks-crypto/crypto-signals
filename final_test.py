@@ -18,10 +18,11 @@ Methods     : A = TP 0.5% / SL 0.25%
 Money       : $1,000 wallet per method, $100 margin x 10x = $1,000 per trade.
 Fees        : shown separately (Binance taker 0.05% in + 0.05% out).
 
-Run:   python3 final_test.py
+Run:   python3 final_test.py          (methods A, B, C)
+       python3 final_test.py 2 1      (only TP 2% / SL 1%)
 Report is also saved to final_report.txt
 """
-import json, time, urllib.request
+import json, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
 
 SYMBOL = "BTCUSDT"
@@ -36,6 +37,11 @@ DAYS_BACK = 365
 METHODS = [("A", 0.5, 0.25), ("B", 0.75, 0.5), ("C", 0.8, 0.4)]
 API = "https://fapi.binance.com/fapi/v1/klines"
 DAY_MS = 86_400_000
+
+
+def money(x):
+    x = round(x, 2) + 0.0          # avoids "-0.00"
+    return f"{x:+.2f}"
 
 
 def get(url):
@@ -116,6 +122,12 @@ def simulate(candles, base, tp_pct, sl_pct):
 
 
 def main():
+    global METHODS
+    args = sys.argv[1:]
+    if args:                       # e.g. python3 final_test.py 2 1   -> TP 2% / SL 1%
+        if len(args) != 2:
+            sys.exit("Use: python3 final_test.py TP SL   (example: python3 final_test.py 2 1)")
+        METHODS = [("TP" + args[0] + "/SL" + args[1], float(args[0]), float(args[1]))]
     now = datetime.now(timezone.utc)
     end_ms = int(datetime(now.year, now.month, now.day, tzinfo=timezone.utc).timestamp() * 1000)
     start_ms = end_ms - DAYS_BACK * DAY_MS
@@ -135,10 +147,15 @@ def main():
     p(f"BTCUSDT futures | {first} to {last} | {len(days)} days checked")
     p(f"Days with 3%+ rise: {len(big)}")
     p("Levels +3% to +10% | LONG on upward cross only | $100 x 10x")
-    p("A = TP 0.5%/SL 0.25%   B = TP 0.75%/SL 0.5%   C = TP 0.8%/SL 0.4%")
+    p("   ".join(f"{n} = TP {tp}%/SL {sl}%" for n, tp, sl in METHODS))
     p("")
-    p(f"{'Date':<11}{'Rise%':>6} |{'A $':>10}{'B $':>10}{'C $':>10}")
-    p("-" * 49)
+    single = len(METHODS) == 1
+    if single:
+        head = f"{'Date':<11}{'Rise%':>6} |{'Trades':>7}{'TP':>4}{'SL':>4}{'P/L $':>10}{'Wallet $':>11}"
+    else:
+        head = f"{'Date':<11}{'Rise%':>6} |" + "".join(f"{n + ' $':>10}" for n, _, _ in METHODS)
+    p(head)
+    p("-" * len(head))
 
     stats = {m[0]: {"trades": 0, "TP": 0, "SL": 0, "BOTH": 0, "OPEN": 0,
                     "pnl": 0.0, "best_pnl": 0.0, "days": []} for m in METHODS}
@@ -161,9 +178,17 @@ def main():
             st["best_pnl"] += sum(t["pnl_best"] for t in trades)
             st["days"].append((d, day_pnl, len(trades)))
             row.append(day_pnl)
-        p(f"{str(d):<11}{rise:>6.1f} |{row[0]:>+10.2f}{row[1]:>+10.2f}{row[2]:>+10.2f}")
-    p("-" * 49)
-    p(f"{'TOTAL':<11}{'':>6} |{stats['A']['pnl']:>+10.2f}{stats['B']['pnl']:>+10.2f}{stats['C']['pnl']:>+10.2f}")
+        if single:
+            st = stats[METHODS[0][0]]
+            day_tp = sum(t["result"] == "TP" for t in trades)
+            day_sl = sum(t["result"] == "SL" for t in trades)
+            p(f"{str(d):<11}{rise:>6.1f} |{len(trades):>7}{day_tp:>4}{day_sl:>4}"
+              f"{money(row[0]):>10}{WALLET + st['pnl']:>11,.2f}")
+        else:
+            p(f"{str(d):<11}{rise:>6.1f} |" + "".join(f"{money(x):>10}" for x in row))
+    p("-" * len(head))
+    if not single:
+        p(f"{'TOTAL':<11}{'':>6} |" + "".join(f"{money(stats[n]['pnl']):>10}" for n, _, _ in METHODS))
     p("")
 
     for name, tp, sl in METHODS:
