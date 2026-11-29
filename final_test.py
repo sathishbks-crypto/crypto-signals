@@ -16,6 +16,7 @@ Exit        : Target = level + TP% of opening price
 Methods     : A = TP 0.5% / SL 0.25%
               B = TP 0.75% / SL 0.5%
               C = TP 0.8% / SL 0.4%
+              D = TP 2% / SL 1%
 Money       : $1,000 wallet per method, $100 margin x 10x = $1,000 per trade.
 Fees        : shown separately (Binance taker 0.05% in + 0.05% out).
 
@@ -35,7 +36,7 @@ FIRST_STEP = 3            # no upper limit: levels go as high as the day goes
 MIN_RISE = 3.0
 FEE_RATE = 0.0005
 DAYS_BACK = 365
-METHODS = [("A", 0.5, 0.25), ("B", 0.75, 0.5), ("C", 0.8, 0.4)]
+METHODS = [("A", 0.5, 0.25), ("B", 0.75, 0.5), ("C", 0.8, 0.4), ("D", 2.0, 1.0)]
 API = "https://fapi.binance.com/fapi/v1/klines"
 DAY_MS = 86_400_000
 
@@ -152,7 +153,8 @@ def main():
     p(f"BTCUSDT futures | {first} to {last} | {len(days)} days checked")
     p(f"Days with 3%+ rise: {len(big)}")
     p("Levels +3% and above (no limit) | LONG on upward cross | $100 x 10x")
-    p("   ".join(f"{n} = TP {tp}%/SL {sl}%" for n, tp, sl in METHODS))
+    for n, tp, sl in METHODS:
+        p(f"{n} = TP {tp:g}% / SL {sl:g}%")
     p("")
     single = len(METHODS) == 1
     if single:
@@ -226,18 +228,49 @@ def main():
             p(f"Worst day  : {worst[0]}  {worst[1]:+.2f}")
         p("")
 
+    # ---------- simple one-table summary ----------
+    s = []
+    s.append(f"BTC {first} to {last} | {len(big)} days 3%+ | $100x10x | fee $1/trade")
+    s.append("")
+    hdr = (f"{'Method':<12}{'Trades':>7}{'TP':>5}{'SL':>5}{'Open':>5}{'Win%':>6}"
+           f"{'No fee $':>10}{'Fees $':>8}{'Net $':>9}{'Wallet $':>10}")
+    s.append(hdr)
+    s.append("-" * len(hdr))
+    for name, tp, sl in METHODS:
+        st = stats[name]
+        n = st["trades"]
+        closed = st["TP"] + st["SL"] + st["BOTH"]
+        winrate = (st["TP"] / closed * 100) if closed else 0.0
+        fees = n * NOTIONAL * FEE_RATE * 2
+        net = st["pnl"] - fees
+        label = f"{tp:g}/{sl:g}"
+        s.append(f"{label:<12}{n:>7}{st['TP']:>5}{st['SL'] + st['BOTH']:>5}{st['OPEN']:>5}{winrate:>6.1f}"
+                 f"{money(st['pnl']):>10}{-fees:>8.0f}{money(net):>9}{WALLET + net:>10,.2f}")
+    s.append("-" * len(hdr))
+    mo_all = ", ".join(str(stats[n]["max_open"]) for n, _, _ in METHODS)
+    ok = all(stats[n]["max_open"] * MARGIN <= WALLET for n, _, _ in METHODS)
+    s.append(f"Max open together: {mo_all}  -> {'wallet OK' if ok else 'WALLET TOO SMALL'}")
+    s.append("Data check: " + ("all days complete" if not warnings else "; ".join(warnings)))
+
     if warnings:
         p("WARNINGS:")
         for w in warnings:
             p("  " + w)
     else:
         p("Data check : all days complete (1440 minutes each)")
+    p("")
+    p("=== SIMPLE SUMMARY ===")
+    out.extend(s)
 
     text = "\n".join(out)
     with open("final_report.txt", "w") as f:
         f.write(text + "\n")
-    print(text)
-    print("\nSaved: final_report.txt")
+    if len(METHODS) > 1:
+        print("\n".join(s))           # screen: only the simple table
+        print("\n(Full day-by-day details saved in final_report.txt)")
+    else:
+        print(text)
+        print("\nSaved: final_report.txt")
 
 
 if __name__ == "__main__":
