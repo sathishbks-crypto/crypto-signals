@@ -253,6 +253,20 @@ def simulate_flip(candles, base, tp, sl):
     return trades, max_open
 
 
+def after_close(state, tr):
+    """Result-based next side (only when state["rule"] is set):
+    rule "y"    : TP -> OTHER side next (follow the chart), SL -> SAME side again
+    rule "wsls" : TP -> SAME side next, SL -> OTHER side"""
+    if state is None or state.get("rule") not in ("wsls", "y"):
+        return
+    other = "SHORT" if tr["side"] == "LONG" else "LONG"
+    won = tr["result"] == "TP"
+    if state["rule"] == "y":
+        state["next"] = other if won else tr["side"]
+    else:
+        state["next"] = tr["side"] if won else other
+
+
 def simulate_one(candles, base, tp, sl, cur, state=None):
     """ONE-AT-A-TIME FLIP mode (default).
     Points: +1%, +2% ... and -1%, -2% ... of the day's opening price (no limit).
@@ -262,6 +276,7 @@ def simulate_one(candles, base, tp, sl, cur, state=None):
     - Each point alternates by the trades taken AT THAT POINT: first trade LONG,
       next trade there SHORT, then LONG ...  (counts restart each new day)
     `cur` = trade still running from the day before (or None).
+    `state` = {"rule": "wsls", "next": side} -> WIN = same side again, LOSS = switch.
     `state` = dict -> ONE LONG/SHORT order shared by ALL points (carried day to day):
               after a LONG the next trade is always a SHORT, wherever it happens.
     Returns (trades CLOSED today, max_open, trade still running or None)."""
@@ -283,6 +298,7 @@ def simulate_one(candles, base, tp, sl, cur, state=None):
             if hit_tp or hit_sl:
                 finish(cur, hit_tp, hit_sl)
                 cur["t_out"] = t
+                after_close(state, cur)
                 closed.append(cur)
                 cur = None
             prev_close = c
@@ -298,7 +314,9 @@ def simulate_one(candles, base, tp, sl, cur, state=None):
             hits.sort()                              # nearest point is met first
             _, p, from_below = hits[0]
             e = lv[p]
-            if state is not None:                    # ONE order for all points
+            if state is not None and state.get("rule") in ("wsls", "y"):
+                side = state.get("next", "LONG")     # decided by the last result
+            elif state is not None:                  # ONE order for all points
                 side = "SHORT" if state.get("last") == "LONG" else "LONG"
                 state["last"] = side
             else:                                    # each point its own order
@@ -320,6 +338,7 @@ def simulate_one(candles, base, tp, sl, cur, state=None):
             if hit_tp or hit_sl:
                 finish(tr, hit_tp, hit_sl)
                 tr["t_out"] = t
+                after_close(state, tr)
                 closed.append(tr)
             else:
                 cur = tr
