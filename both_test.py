@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""
+LONG + SHORT ladder test - Binance USDT-M futures BTCUSDT, last 365 days (every day).
+
+Levels (frozen each day from the 05:30 IST opening price, no limit either way):
+  Up   : +1%, +2%, +3% ...   price CROSSES UP through it   -> LONG
+  Down : -1%, -2%, -3% ...   price CROSSES DOWN through it -> SHORT
+  LONG  target = level + TP%, stop = level - SL%   (all % of the opening price)
+  SHORT target = level - TP%, stop = level + SL%
+  After a trade closes, the same level can trade again on its next cross.
+
+Mode "all" (python3 both_test.py all): every level, up or down, trades both ways
+  (cross up -> LONG, cross down -> SHORT).
+
+Methods: TP/SL = 0.5/0.25, 0.75/0.5, 0.8/0.4, 2/1, 1.75/1
+Money  : $1,000 wallet per method, $100 margin x 10x = $1,000 per trade.
+Fees   : $1 per trade (Binance taker 0.05% in + 0.05% out).
+
+Run:  python3 both_test.py        (default mode)
+Report also saved to both_report.txt
+"""
+import json, sys, time, urllib.request
+from datetime import datetime, timezone
+
+SYMBOL = "BTCUSDT"
+WALLET = 1000.0
+MARGIN = 100.0
+LEVERAGE = 10
+NOTIONAL = MARGIN * LEVERAGE
+FEE_PER_TRADE = NOTIONAL * 0.0005 * 2
+DAYS_BACK = 365
+METHODS = [(0.5, 0.25), (0.75, 0.5), (0.8, 0.4), (2.0, 1.0), (1.75, 1.0)]
+API = "https://fapi.binance.com/fapi/v1/klines"
+DAY_MS = 86_400_000
+
+
+def get(url):
+    for i in range(5):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as r:
+                return json.load(r)
+        except Exception:
+            if i == 4:
+                raise
+            time.sleep(2 * (i + 1))
+
+
+def minute_candles(day_ms):
+    d = get(f"{API}?symbol={SYMBOL}&interval=1m&startTime={day_ms}&endTime={day_ms + DAY_MS - 1}&limit=1500")
+    return [(int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4])) for k in d]
+
+
+def money(x):
+    x = round(x, 2) + 0.0
+    return f"{x:+.2f}"
+
+
+def build_levels(base, day_high, day_low, tp, sl, mode):
+    """Each level: (key, side, entry, target, stop)."""
+    up_n = max(1, int((day_high / base - 1) * 100) + 1)
+    dn_n = max(1, int((1 - day_low / base) * 100) + 1)
+    pct = [i for i in range(1, up_n + 1)] + [-i for i in range(1, dn_n + 1)]
+    levels = []
+    for p in pct:
+        entry = base * (1 + p / 100)
+        sides = ["LONG", "SHORT"] if mode == "all" else (["LONG"] if p > 0 else ["SHORT"])
+        for side in sides:
+            if side == "LONG":
+                levels.append(((p, side), side, entry, base * (1 + (p + tp) / 100), base * (1 + (p - sl) / 100)))
+            else:
+                levels.append(((p, side), side, entry, base * (1 + (p - tp) / 100), base * (1 + (p + sl) / 100)))
+    return levels
+
+
+def pnl(side, entry, price):
+    return NOTIONAL * (price / entry - 1) if side == "LONG" else NOTIONAL * (1 - price / entry)
+
+
+def simulate(candles, base, tp, sl, mode):
+    day_high = max(k[2] for k in candles)
+    day_low = min(k[3] for k in candles)
+    levels = build_levels(base, day_high, day_low, tp, sl, mode)
+    open_tr, trades, max_open = {}, [], 0
+    prev_close = base
+    for (t, o, h, l, c) in candles:
+        closed_now = set()
+        # exits for trades opened in earlier minutes
+        for key, tr in list(open_tr.items()):
+            side, entry, tgt, stp = tr["side"], tr["entry"], tr["tp"], tr["sl"]
+            if side == "LONG":
+                hit_tp, hit_sl = h >= tgt, l <= stp
+            else:
+                hit_tp, hit_sl = l <= tgt, h >= stp
+            if hit_tp or hit_sl:
+                finish(tr, hit_tp, hit_sl)
+                del open_tr[key]
+                closed_now.add(key)
+        # new entries on a cross in this minute
+        for key, side, entry, tgt, stp in levels:
+            if key in open_tr or key in closed_now:
+                continue
+            if side == "LONG" and prev_close < entry <= h:
+                hit_tp, hit_sl = h >= tgt, c <= stp      # high comes after an up-cross
+            elif side == "SHORT" and prev_close > entry >= l:
+                hit_tp, hit_sl = l <= tgt, c >= stp      # low comes after a down-cross
+            else:
+                continue
+            tr = {"side": side, "entry": entry, "tp": tgt, "sl": stp}
+            trades.append(tr)
+            if hit_tp or hit_sl:
+                finish(tr, hit_tp, hit_sl)
+            else:
+                open_tr[key] = tr
+        max_open = max(max_open, len(open_tr))
+        prev_close = c
+    last_close = candles[-1][4]
+    for tr in open_tr.values():
+        tr["result"] = "OPEN"
+        tr["pnl"] = pnl(tr["side"], tr["entry"], last_close)
+    return trades, max_open
+
+
+def finish(tr, hit_tp, hit_sl):
+    if hit_tp and hit_sl:          # both inside one minute: order unknown -> count as loss
+        tr["result"] = "BOTH"
+        tr["pnl"] = pnl(tr["side"], tr["entry"], tr["sl"])
+    elif hit_tp:
+        tr["result"] = "TP"
+        tr["pnl"] = pnl(tr["side"], tr["entry"], tr["tp"])
+    else:
+        tr["result"] = "SL"
+        tr["pnl"] = pnl(tr["side"], tr["entry"], tr["sl"])
+
+
+def main():
+    mode = "all" if (len(sys.argv) > 1 and sys.argv[1] == "all") else "split"
+    now = datetime.now(timezone.utc)
+    end_ms = int(datetime(now.year, now.month, now.day, tzinfo=timezone.utc).timestamp() * 1000)
+    start_ms = end_ms - DAYS_BACK * DAY_MS
+
+    names = [f"{tp:g}/{sl:g}" for tp, sl in METHODS]
+    st = {n: {"trades": 0, "TP": 0, "SL": 0, "BOTH": 0, "OPEN": 0, "long": 0.0, "short": 0.0,
+              "nl": 0, "ns": 0, "max_open": 0, "max_day": None,
+              "run": WALLET, "low": WALLET, "broke": None} for n in names}
+    detail, warnings = [], []
+    detail.append(f"{'Date':<11}{'Move%':>12} |" + "".join(f"{n:>10}" for n in names))
+
+    for i in range(DAYS_BACK):
+        day_ms = start_ms + i * DAY_MS
+        d = datetime.fromtimestamp(day_ms / 1000, timezone.utc).date()
+        candles = minute_candles(day_ms)
+        if len(candles) != 1440:
+            warnings.append(f"{d}: {len(candles)} of 1440 minutes")
+            if not candles:
+                continue
+        base = candles[0][1]
+        up = (max(k[2] for k in candles) / base - 1) * 100
+        dn = (min(k[3] for k in candles) / base - 1) * 100
+        row = []
+        for (tp, sl), n in zip(METHODS, names):
+            trades, mo = simulate(candles, base, tp, sl, mode)
+            s = st[n]
+            s["trades"] += len(trades)
+            for t in trades:
+                s[t["result"]] += 1
+                if t["side"] == "LONG":
+                    s["long"] += t["pnl"]; s["nl"] += 1
+                else:
+                    s["short"] += t["pnl"]; s["ns"] += 1
+            if mo > s["max_open"]:
+                s["max_open"], s["max_day"] = mo, d
+            day_pl = sum(t["pnl"] for t in trades)
+            s["run"] += day_pl - len(trades) * FEE_PER_TRADE
+            s["low"] = min(s["low"], s["run"])
+            if s["broke"] is None and s["run"] < MARGIN:
+                s["broke"] = d
+            row.append(day_pl)
+        detail.append(f"{str(d):<11}{up:>+6.1f}{dn:>+6.1f} |" + "".join(f"{money(x):>10}" for x in row))
+        if (i + 1) % 30 == 0 or i + 1 == DAYS_BACK:
+            print(f"Checked {i + 1}/{DAYS_BACK} days...", flush=True)
+    print()
+
+    first = datetime.fromtimestamp(start_ms / 1000, timezone.utc).date()
+    last = datetime.fromtimestamp((end_ms - DAY_MS) / 1000, timezone.utc).date()
+    rule = "every level both ways" if mode == "all" else "+levels LONG / -levels SHORT"
+    s_out = []
+    s_out.append(f"BTC {first} to {last} | all days | {rule}")
+    s_out.append("$100 x 10x per trade | fee $1/trade | start wallet $1,000")
+    s_out.append("")
+    hdr = (f"{'TP/SL':<9}{'Trades':>7}{'Win%':>6}{'Long $':>9}{'Short $':>9}"
+           f"{'No fee $':>10}{'Fees $':>7}{'Net $':>9}{'Wallet $':>10}")
+    s_out.append(hdr)
+    s_out.append("-" * len(hdr))
+    max_open_all = []
+    for n in names:
+        s = st[n]
+        assert s["TP"] + s["SL"] + s["BOTH"] + s["OPEN"] == s["trades"] == s["nl"] + s["ns"], "count mismatch"
+        closed = s["TP"] + s["SL"] + s["BOTH"]
+        win = s["TP"] / closed * 100 if closed else 0.0
+        gross = s["long"] + s["short"]
+        fees = s["trades"] * FEE_PER_TRADE
+        net = gross - fees
+        s_out.append(f"{n:<9}{s['trades']:>7}{win:>6.1f}{money(s['long']):>9}{money(s['short']):>9}"
+                     f"{money(gross):>10}{-fees:>7.0f}{money(net):>9}{WALLET + net:>10,.2f}")
+        max_open_all.append(s["max_open"])
+    s_out.append("-" * len(hdr))
+    broke = [n for n in names if st[n]["broke"]]
+    if broke:
+        s_out.append("WALLET RAN OUT (below $100, could not trade any more):")
+        for n in broke:
+            s_out.append(f"  {n:<9} on {st[n]['broke']}")
+    s_out.append("Lowest wallet: " + ", ".join(f"{st[n]['low']:,.0f}" for n in names))
+    ok = max(max_open_all) * MARGIN <= WALLET
+    s_out.append(f"Max open together: {', '.join(map(str, max_open_all))}"
+                 f"  -> {'wallet OK' if ok else 'WALLET TOO SMALL (margin > $1,000)'}")
+    s_out.append("Data check: " + ("all days complete" if not warnings else f"{len(warnings)} day(s) incomplete"))
+
+    full = s_out + ["", "=== DAY BY DAY (net P/L $, before fees) ==="] + detail
+    if warnings:
+        full += ["", "WARNINGS:"] + ["  " + w for w in warnings]
+    with open("both_report.txt", "w") as f:
+        f.write("\n".join(full) + "\n")
+    print("\n".join(s_out))
+    print("\n(Day-by-day details saved in both_report.txt)")
+
+
+if __name__ == "__main__":
+    main()
