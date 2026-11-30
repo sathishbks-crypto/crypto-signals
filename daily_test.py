@@ -5,7 +5,9 @@ DAILY REPORT - BTCUSDT futures, last 365 days, "one trade at a time" point rule.
 
 Points  : +1%, +2% ... and -1%, -2% ... of each day's 05:30 IST opening price.
 Rule    : one trade at a time; it runs until TP or SL (even into the next day).
-          Each point alternates by the trades taken there: LONG, SHORT, LONG ...
+          ONE order for all points: after a LONG the next trade is a SHORT and
+          after a SHORT the next is a LONG, at whichever point it happens.
+          (python3 daily_test.py point ...  -> old rule: each point its own order)
 Models  : TP 0.5 / SL 0.25,  TP 0.75 / SL 0.5,  TP 0.8 / SL 0.4  (% of opening price)
 Money   : $100 x 10x = $1,000 per trade, $1 fee per trade, start wallet $1,000.
 Day     : 05:30 IST to next day 05:29 IST. A trade is counted on the day it CLOSES.
@@ -17,6 +19,8 @@ Run:
 import sys
 from datetime import datetime, timedelta, timezone
 import both_test as b
+
+GLOBAL = True          # True = ONE order for all points (LONG, SHORT, LONG ... overall)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MODELS = [(0.5, 0.25), (0.75, 0.5), (0.8, 0.4)]
@@ -48,9 +52,11 @@ def one_day(date_text):
       f"   Low: {min(k[3] for k in candles):,.2f}")
     pts = "   ".join(f"{s:+d}% = {base * (1 + s / 100):,.0f}" for s in (2, 1, -1, -2))
     p(f"Points: {pts} ...")
-    p("(Starts free at 05:30. '+1' = time on the next day.)")
+    p("Rule: " + ("ONE order for all points (LONG, SHORT, LONG ...)" if GLOBAL
+                   else "each point its own LONG/SHORT order"))
+    p("(Starts free at 05:30, first trade LONG. '+1' = time on the next day.)")
     for (tp, sl), name in zip(MODELS, NAMES):
-        trades, _, cur = b.simulate_one(candles, base, tp, sl, None)
+        trades, _, cur = b.simulate_one(candles, base, tp, sl, None, {} if GLOBAL else None)
         late = []
         if cur is not None and nxt:               # let it run until TP/SL, no new trades
             for (t, o, h, l, c) in nxt:
@@ -96,6 +102,7 @@ def year():
     end_ms = day_start_ms(now.date())
     start_ms = end_ms - b.DAYS_BACK * DAY_MS
     carry = [None] * len(MODELS)
+    state = [({} if GLOBAL else None) for _ in MODELS]
     wallet = [b.WALLET] * len(MODELS)
     tot = [{"n": 0, "tp": 0, "gross": 0.0} for _ in MODELS]
     month = {}
@@ -118,7 +125,7 @@ def year():
         mkey = d.strftime("%Y-%m")
         month.setdefault(mkey, [0.0] * len(MODELS))
         for k, (tp, sl) in enumerate(MODELS):
-            trades, _, carry[k] = b.simulate_one(candles, base, tp, sl, carry[k])
+            trades, _, carry[k] = b.simulate_one(candles, base, tp, sl, carry[k], state[k])
             n = len(trades)
             tp_n = sum(t["result"] == "TP" for t in trades)
             gross = sum(t["pnl"] for t in trades)
@@ -137,6 +144,8 @@ def year():
     first = datetime.fromtimestamp(start_ms / 1000, timezone.utc).date()
     last = datetime.fromtimestamp((end_ms - DAY_MS) / 1000, timezone.utc).date()
     s.append(f"BTC {first} to {last} | 1 trade at a time | $100x10x | $1 fee")
+    s.append("Rule: " + ("ONE LONG/SHORT order for all points" if GLOBAL
+                         else "each point its own LONG/SHORT order"))
     s.append("")
     mh = f"{'Month':<9}" + "".join(f"{n:>14}" for n in NAMES)
     s.append(mh)
@@ -161,7 +170,11 @@ def year():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "day":
-        one_day(sys.argv[2])
+    args = sys.argv[1:]
+    if args and args[0] == "point":
+        GLOBAL = False
+        args = args[1:]
+    if len(args) >= 2 and args[0] == "day":
+        one_day(args[1])
     else:
         year()
