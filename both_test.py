@@ -16,7 +16,11 @@ Methods: TP/SL = 0.5/0.25, 0.75/0.5, 0.8/0.4, 2/1, 1.75/1
 Money  : $1,000 wallet per method, $100 margin x 10x = $1,000 per trade.
 Fees   : $1 per trade (Binance taker 0.05% in + 0.05% out).
 
-Run:  python3 both_test.py        (default mode)
+Mode "alt" (DEFAULT): only one trade at a time; after a LONG closes the next
+  trade must be a SHORT, after a SHORT closes the next must be a LONG.
+Mode "split": python3 both_test.py split  (the earlier test, many trades at once)
+
+Run:  python3 both_test.py        (alternate mode)
 Report also saved to both_report.txt
 """
 import json, sys, time, urllib.request
@@ -120,6 +124,58 @@ def simulate(candles, base, tp, sl, mode):
     return trades, max_open
 
 
+def simulate_alt(candles, base, tp, sl, need):
+    """ALTERNATE mode: only ONE trade at a time, and sides must alternate.
+    After a LONG closes, the next trade must be a SHORT, and the reverse.
+    `need` = side the next trade must be ("LONG"/"SHORT"), or None = either.
+    It carries over from one day to the next. Returns (trades, max_open, need)."""
+    day_high = max(k[2] for k in candles)
+    day_low = min(k[3] for k in candles)
+    levels = build_levels(base, day_high, day_low, tp, sl, "split")
+    cur, trades = None, []
+    prev_close = base
+    for (t, o, h, l, c) in candles:
+        closed_now = False
+        if cur is not None:                       # exit check for the open trade
+            if cur["side"] == "LONG":
+                hit_tp, hit_sl = h >= cur["tp"], l <= cur["sl"]
+            else:
+                hit_tp, hit_sl = l <= cur["tp"], h >= cur["sl"]
+            if hit_tp or hit_sl:
+                finish(cur, hit_tp, hit_sl)
+                need = "SHORT" if cur["side"] == "LONG" else "LONG"
+                cur, closed_now = None, True
+        if cur is None and not closed_now:        # look for ONE entry of the allowed side
+            hits = []
+            for key, side, entry, tgt, stp in levels:
+                if need is not None and side != need:
+                    continue
+                if side == "LONG" and prev_close < entry <= h:
+                    hits.append((entry - prev_close, side, entry, tgt, stp))
+                elif side == "SHORT" and prev_close > entry >= l:
+                    hits.append((prev_close - entry, side, entry, tgt, stp))
+            if hits:
+                hits.sort()                       # nearest level is crossed first
+                _, side, entry, tgt, stp = hits[0]
+                tr = {"side": side, "entry": entry, "tp": tgt, "sl": stp}
+                trades.append(tr)
+                if side == "LONG":
+                    hit_tp, hit_sl = h >= tgt, c <= stp
+                else:
+                    hit_tp, hit_sl = l <= tgt, c >= stp
+                if hit_tp or hit_sl:
+                    finish(tr, hit_tp, hit_sl)
+                    need = "SHORT" if side == "LONG" else "LONG"
+                else:
+                    cur = tr
+        prev_close = c
+    if cur is not None:                           # still open at day end -> closed at last price
+        cur["result"] = "OPEN"
+        cur["pnl"] = pnl(cur["side"], cur["entry"], candles[-1][4])
+        need = "SHORT" if cur["side"] == "LONG" else "LONG"
+    return trades, (1 if trades else 0), need
+
+
 def finish(tr, hit_tp, hit_sl):
     if hit_tp and hit_sl:          # both inside one minute: order unknown -> count as loss
         tr["result"] = "BOTH"
@@ -133,7 +189,9 @@ def finish(tr, hit_tp, hit_sl):
 
 
 def main():
-    mode = "all" if (len(sys.argv) > 1 and sys.argv[1] == "all") else "split"
+    arg = sys.argv[1] if len(sys.argv) > 1 else "alt"
+    mode = arg if arg in ("all", "split", "alt") else "alt"
+    need = {n: None for n in [f"{tp:g}/{sl:g}" for tp, sl in METHODS]}
     now = datetime.now(timezone.utc)
     end_ms = int(datetime(now.year, now.month, now.day, tzinfo=timezone.utc).timestamp() * 1000)
     start_ms = end_ms - DAYS_BACK * DAY_MS
@@ -158,7 +216,10 @@ def main():
         dn = (min(k[3] for k in candles) / base - 1) * 100
         row = []
         for (tp, sl), n in zip(METHODS, names):
-            trades, mo = simulate(candles, base, tp, sl, mode)
+            if mode == "alt":
+                trades, mo, need[n] = simulate_alt(candles, base, tp, sl, need[n])
+            else:
+                trades, mo = simulate(candles, base, tp, sl, mode)
             s = st[n]
             s["trades"] += len(trades)
             for t in trades:
@@ -182,7 +243,8 @@ def main():
 
     first = datetime.fromtimestamp(start_ms / 1000, timezone.utc).date()
     last = datetime.fromtimestamp((end_ms - DAY_MS) / 1000, timezone.utc).date()
-    rule = "every level both ways" if mode == "all" else "+levels LONG / -levels SHORT"
+    rule = {"all": "every level both ways", "split": "+levels LONG / -levels SHORT",
+            "alt": "1 at a time, LONG-SHORT alternate"}[mode]
     s_out = []
     s_out.append(f"BTC {first} to {last} | all days | {rule}")
     s_out.append("$100 x 10x per trade | fee $1/trade | start wallet $1,000")
