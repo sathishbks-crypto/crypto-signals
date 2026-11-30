@@ -253,7 +253,7 @@ def simulate_flip(candles, base, tp, sl):
     return trades, max_open
 
 
-def simulate_one(candles, base, tp, sl, cur):
+def simulate_one(candles, base, tp, sl, cur, state=None):
     """ONE-AT-A-TIME FLIP mode (default).
     Points: +1%, +2% ... and -1%, -2% ... of the day's opening price (no limit).
     - Only ONE trade at a time. While it runs (any number of hours, even into the
@@ -262,6 +262,8 @@ def simulate_one(candles, base, tp, sl, cur):
     - Each point alternates by the trades taken AT THAT POINT: first trade LONG,
       next trade there SHORT, then LONG ...  (counts restart each new day)
     `cur` = trade still running from the day before (or None).
+    `state` = dict -> ONE LONG/SHORT order shared by ALL points (carried day to day):
+              after a LONG the next trade is always a SHORT, wherever it happens.
     Returns (trades CLOSED today, max_open, trade still running or None)."""
     day_high = max(k[2] for k in candles)
     day_low = min(k[3] for k in candles)
@@ -296,8 +298,12 @@ def simulate_one(candles, base, tp, sl, cur):
             hits.sort()                              # nearest point is met first
             _, p, from_below = hits[0]
             e = lv[p]
-            side = "SHORT" if last_side.get(p) == "LONG" else "LONG"
-            last_side[p] = side
+            if state is not None:                    # ONE order for all points
+                side = "SHORT" if state.get("last") == "LONG" else "LONG"
+                state["last"] = side
+            else:                                    # each point its own order
+                side = "SHORT" if last_side.get(p) == "LONG" else "LONG"
+                last_side[p] = side
             if side == "LONG":
                 tgt, stp = base * (1 + (p + tp) / 100), base * (1 + (p - sl) / 100)
             else:
