@@ -39,7 +39,11 @@ from pump_backtest import get_symbols, get_klines, ist, HOUR_MS, DAYS
 
 # Test an OLDER year:  python3 pro_pump_backtest.py prev
 #   -> uses Dec 2024 - Dec 2025 (downloads it once into folder pump_data_prev, ~30 min first time)
-PREV = len(sys.argv) > 1 and sys.argv[1] == "prev"
+# SHORT only:        python3 pro_pump_backtest.py prev short   (or without prev for last year)
+PREV = "prev" in sys.argv[1:]
+SHORT_MODE = "short" in sys.argv[1:]
+SIDE = -1 if SHORT_MODE else 1
+SIDE_NAME = "SHORT" if SHORT_MODE else "LONG"
 OFFSET_DAYS = 365 if PREV else 0
 CACHE_DIR = "pump_data_prev" if PREV else pb.CACHE_DIR
 pb.CACHE_DIR = CACHE_DIR
@@ -341,7 +345,7 @@ def main():
             continue
         if len(c) > VOL_BASE_H + 100:
             for lv, (imp_l, imp_s) in LEVELS.items():
-                for side, imp in ((1, imp_l),):          # LONG only
+                for side, imp in ((SIDE, imp_l if SIDE == 1 else imp_s),):   # one side only
                     busy = -1
                     for ei in find_setups(c, side, imp):
                         if ei <= busy:
@@ -359,8 +363,8 @@ def main():
         f"stop at -$100")
     rows = []
     for lv in LEVELS:
-        rows.append(report(f"{lv} - LONG only", trades[(lv, 1)]))
-    tag = "_prev" if PREV else ""
+        rows.append(report(f"{lv} - {SIDE_NAME} only", trades[(lv, SIDE)]))
+    tag = ("_prev" if PREV else "") + ("_short" if SHORT_MODE else "")
     with open(f"pro_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["level", "side", "coin", "entry_IST", "exit_IST", "entry_price", "dca_adds",
