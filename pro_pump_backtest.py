@@ -33,8 +33,35 @@ SHORT (dump -> weak relief bounce -> second leg down): exact mirror
  4. BTC not up more than 3% in last 24h.
 News can not be backtested (no historical news data) - only price, volume and BTC are used.
 """
-import csv, heapq, json, os, time
-from pump_backtest import get_symbols, get_klines, ist, HOUR_MS, DAYS, CACHE_DIR
+import csv, heapq, json, os, sys, time
+import pump_backtest as pb
+from pump_backtest import get_symbols, get_klines, ist, HOUR_MS, DAYS
+
+# Test an OLDER year:  python3 pro_pump_backtest.py prev
+#   -> uses Dec 2024 - Dec 2025 (downloads it once into folder pump_data_prev, ~30 min first time)
+PREV = len(sys.argv) > 1 and sys.argv[1] == "prev"
+OFFSET_DAYS = 365 if PREV else 0
+CACHE_DIR = "pump_data_prev" if PREV else pb.CACHE_DIR
+pb.CACHE_DIR = CACHE_DIR
+
+_orig_get = pb.get
+
+
+def _get_no_retry_on_400(path, params):
+    import urllib.request, urllib.parse, urllib.error
+    url = pb.BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    try:
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 400:
+            raise                      # bad/unknown coin: no point retrying
+        return _orig_get(path, params)
+    except Exception:
+        return _orig_get(path, params)
+
+
+pb.get = _get_no_retry_on_400
 
 START_BALANCE = 1000.0
 MARGIN = 50.0
@@ -285,26 +312,36 @@ def report(name, trades):
 
 
 def main():
-    if not os.path.isdir(CACHE_DIR) or len(os.listdir(CACHE_DIR)) < 50:
+    if not PREV and (not os.path.isdir(CACHE_DIR) or len(os.listdir(CACHE_DIR)) < 50):
         print("Data not found. Run  python3 pump_backtest.py  first.")
         return
-    load_btc()
-    end_ms = int(time.time() * 1000)
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    end_ms = int(time.time() * 1000) - OFFSET_DAYS * 24 * HOUR_MS
     start_ms = end_ms - DAYS * 24 * HOUR_MS
+    if PREV:
+        print("OLDER YEAR TEST - downloading data first time (about 30 min) ...", flush=True)
+        try:
+            get_klines("BTCUSDT", start_ms, end_ms)
+        except Exception as ex:
+            print("BTC data failed:", ex)
+    load_btc()
     trades = {(lv, sd): [] for lv in LEVELS for sd in (1, -1)}
     syms = get_symbols()
     print(f"Checking {len(syms)} coins ... (BTC filter {'ON' if BTC else 'OFF - no BTC data'})", flush=True)
     for n, s in enumerate(syms, 1):
-        if not os.path.exists(os.path.join(CACHE_DIR, s + ".json")):
+        if not PREV and not os.path.exists(os.path.join(CACHE_DIR, s + ".json")):
             continue
         try:
             c = get_klines(s, start_ms, end_ms)
         except Exception as ex:
             print("skip", s, ex, flush=True)
+            if PREV:
+                with open(os.path.join(CACHE_DIR, s + ".json"), "w") as f:
+                    json.dump([], f)          # remember: no data, don't try again
             continue
         if len(c) > VOL_BASE_H + 100:
             for lv, (imp_l, imp_s) in LEVELS.items():
-                for side, imp in ((1, imp_l), (-1, imp_s)):
+                for side, imp in ((1, imp_l),):          # LONG only
                     busy = -1
                     for ei in find_setups(c, side, imp):
                         if ei <= busy:
@@ -318,14 +355,13 @@ def main():
         if n % 50 == 0:
             print(f"  checked {n}/{len(syms)}", flush=True)
 
-    say(f"PRO PUMP/DUMP BACKTEST {ist(start_ms)} -> {ist(end_ms)} IST | 5x | $1000 | $50 + DCA 5x$10 | "
+    say(f"{'OLDER YEAR ' if PREV else ''}PRO PUMP/DUMP BACKTEST {ist(start_ms)} -> {ist(end_ms)} IST | 5x | $1000 | $50 + DCA 5x$10 | "
         f"stop at -$100")
     rows = []
     for lv in LEVELS:
         rows.append(report(f"{lv} - LONG only", trades[(lv, 1)]))
-        rows.append(report(f"{lv} - SHORT only", trades[(lv, -1)]))
-        rows.append(report(f"{lv} - LONG + SHORT together", trades[(lv, 1)] + trades[(lv, -1)]))
-    with open("pro_trades.csv", "w", newline="") as f:
+    tag = "_prev" if PREV else ""
+    with open(f"pro_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["level", "side", "coin", "entry_IST", "exit_IST", "entry_price", "dca_adds",
                     "money_in_trade", "result", "pnl_usd"])
@@ -338,9 +374,9 @@ def main():
     say(f"{'setup':<30} {'trades':>6} {'wins':>5} {'final $':>10} {'max DD':>7}")
     for name, n, wn, cash, dd in rows:
         say(f"{name:<30} {n:>6} {wn:>5} {cash:>10,.0f} {dd:>6.1f}%")
-    with open("pro_result.txt", "w") as f:
+    with open(f"pro_result{tag}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
-    say("Saved: pro_result.txt and pro_trades.csv")
+    say(f"Saved: pro_result{tag}.txt and pro_trades{tag}.csv")
 
 
 if __name__ == "__main__":
