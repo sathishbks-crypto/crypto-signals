@@ -73,7 +73,14 @@ def _get_no_retry_on_400(path, params):
 
 pb.get = _get_no_retry_on_400
 
+# Wallet: w2000 = $2000 wallet.  DCA count: dca10 = 10 adds.  example: python3 pro_pump_backtest.py w2000 dca10
 START_BALANCE = 1000.0
+N_DCA = 5
+for _a in sys.argv[1:]:
+    if _a.startswith("w") and _a[1:].isdigit():
+        START_BALANCE = float(_a[1:])
+    if _a.startswith("dca") and _a[3:].isdigit():
+        N_DCA = int(_a[3:])
 MARGIN = 50.0
 # Leverage: default 5x. For 20x add 20x:   python3 pro_pump_backtest.py 20x   /   ... prev 20x
 LEV = 5
@@ -82,14 +89,14 @@ for _a in sys.argv[1:]:
         LEV = int(_a[:-1])
 DCA_ADD = 10.0
 # DCA at -100%, -110%, -120%, -130%, -140% of the first $50 (5x: price -20%..-28%, 20x: -5%..-7%)
-DCA_MOVES = [r / LEV for r in (1.0, 1.1, 1.2, 1.3, 1.4)]
-MAX_LOSS = 100.0                              # 200% of first margin
+DCA_MOVES = [(1.0 + 0.1 * i) / LEV for i in range(N_DCA)]   # -100%, -110%, -120% ...
+MAX_LOSS = MARGIN + DCA_ADD * N_DCA          # stop = all money in the trade ($100 with 5 adds, $150 with 10)
 LONG_TP1, LONG_MAX = 10.0, 50.0               # +1000%, +5000% of margin in trade
 SHORT_TP1, SHORT_MAX = 2.5, 4.5               # +250%, +450%
 FEE = 0.0005
 SLIP = 0.001
 FUNDING_8H = 0.0001                           # normal funding 0.01% / 8h
-MAX_OPEN = 8                                  # $100 reserved per trade
+MAX_OPEN = max(1, int(0.8 * START_BALANCE / MAX_LOSS))   # 8 for $1000 & 5 adds
 
 LEVELS = {"NORMAL": (0.50, 0.30), "STRICT": (1.00, 0.45)}   # (long impulse, short impulse)
 IMP_WINDOW = 72
@@ -370,12 +377,13 @@ def main():
         if n % 50 == 0:
             print(f"  checked {n}/{len(syms)}", flush=True)
 
-    say(f"{'YEAR -' + str(YEAR) + ' ' if PREV else ''}PRO PUMP/DUMP BACKTEST {ist(start_ms)} -> {ist(end_ms)} IST | {LEV}x | $1000 | $50 + DCA 5x$10 | "
-        f"stop at -$100")
+    say(f"{'YEAR -' + str(YEAR) + ' ' if PREV else ''}PRO PUMP/DUMP BACKTEST {ist(start_ms)} -> {ist(end_ms)} IST | {LEV}x | ${START_BALANCE:.0f} | $50 + DCA {N_DCA}x$10 | "
+        f"stop at -${MAX_LOSS:.0f}")
     rows = []
     for lv in LEVELS:
         rows.append(report(f"{lv} - {SIDE_NAME} only", trades[(lv, SIDE)]))
-    tag = ({1: "", 2: "_prev"}.get(YEAR, f"_y{YEAR}")) + ("" if LEV == 5 else f"_{LEV}x") + ("_short" if SHORT_MODE else "")
+    tag = ({1: "", 2: "_prev"}.get(YEAR, f"_y{YEAR}")) + ("" if LEV == 5 else f"_{LEV}x") \
+        + ("" if START_BALANCE == 1000 else f"_w{START_BALANCE:.0f}") + ("" if N_DCA == 5 else f"_dca{N_DCA}") + ("_short" if SHORT_MODE else "")
     with open(f"pro_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["level", "side", "coin", "entry_IST", "exit_IST", "entry_price", "dca_adds",
