@@ -17,6 +17,7 @@ How a trade forms:
  7. Ladder: at TP_R x risk close 50%, stop moves to entry; every next TP_R step close half again.
  8. Funding cost for shorts is charged (pumped coins often make shorts pay).
  9. Setup cancelled 7 days after the pump.
+10. Time exit: trade closed at market after 3 or 7 days (both tested), so money is not stuck.
 """
 import csv, os, time
 from pump_backtest import get_symbols, get_klines, ist, HOUR_MS, DAYS, CACHE_DIR
@@ -25,6 +26,7 @@ import pump_pullback_backtest as pp            # reuse wallet (risk 1%, max 10 o
 
 ENTRY_TYPES = ["REJECT", "BREAK"]
 TP_RS = [2, 3, 5, 10]
+MAX_HOLDS = [72, 168]      # time exit: close after 3 days / 7 days if not finished
 FEE_RATE = 0.0005
 SLIPPAGE = 0.001
 FUNDING_PER_8H = 0.0005     # 0.05% every 8h paid by the short (conservative guess)
@@ -75,7 +77,7 @@ def find_entry(c, bi, etype):
     return None
 
 
-def simulate(c, ei, lh, tp_r):
+def simulate(c, ei, lh, tp_r, max_hold):
     entry = c[ei][1] * (1 - SLIPPAGE)
     stop = lh * (1 + STOP_BUFFER)
     R = stop - entry
@@ -102,12 +104,16 @@ def simulate(c, ei, lh, tp_r):
             qty -= close
             stop = entry - (k - 1) * tp_r * R
             k += 1
+        if j - ei >= max_hold:                           # time exit at candle close
+            px = cl * (1 + SLIPPAGE)
+            pnl += qty * (entry - px) - qty * px * FEE_RATE
+            return {"exit": j, "pnl": pnl, "steps": k - 1, "dist": dist, "end": "TIME EXIT"}
     px = c[-1][4]
     pnl += qty * (entry - px) - qty * px * FEE_RATE
     return {"exit": len(c) - 1, "pnl": pnl, "steps": k - 1, "dist": dist, "end": "STILL OPEN"}
 
 
-def coin_trades(sym, c, etype, tp_r, stats):
+def coin_trades(sym, c, etype, tp_r, hold, stats):
     res, busy = [], -1
     for _, bi in find_signals(c):
         if bi <= busy:
@@ -117,7 +123,7 @@ def coin_trades(sym, c, etype, tp_r, stats):
         if not e or e[0] >= len(c):
             busy = bi + 24
             continue
-        r = simulate(c, e[0], e[1], tp_r)
+        r = simulate(c, e[0], e[1], tp_r, hold)
         if not r:
             busy = e[0]
             continue
@@ -134,7 +140,7 @@ def main():
         return
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - DAYS * 24 * HOUR_MS
-    combos = [(e, tp) for e in ENTRY_TYPES for tp in TP_RS]
+    combos = [(e, tp, hd) for e in ENTRY_TYPES for tp in TP_RS for hd in MAX_HOLDS]
     all_trades = {cb: [] for cb in combos}
     all_stats = {cb: {"pumps": 0, "setups": 0} for cb in combos}
     syms = get_symbols()
@@ -151,7 +157,7 @@ def main():
         if len(c) > BREAKOUT_LOOKBACK + 30:
             ncoins += 1
             for cb in combos:
-                all_trades[cb] += coin_trades(s, c, cb[0], cb[1], all_stats[cb])
+                all_trades[cb] += coin_trades(s, c, cb[0], cb[1], cb[2], all_stats[cb])
         del c
         if n % 50 == 0:
             print(f"  checked {n}/{len(syms)}", flush=True)
@@ -159,43 +165,47 @@ def main():
     say(f"FAILED PUMP SHORT BACKTEST  {ist(start_ms)} -> {ist(end_ms)} IST  coins {ncoins}")
     say(f"Start ${pp.START_BALANCE:.0f} | risk {pp.RISK_PCT}% per trade (compounding) | "
         f"max {pp.MAX_OPEN} open | funding {FUNDING_PER_8H * 100:.2f}%/8h charged")
-    summary = []
-    for etype in ENTRY_TYPES:
-        for tp_r in TP_RS:
-            stats = all_stats[(etype, tp_r)]
-            cash, taken, skipped, dd, months = pp.run_wallet(all_trades[(etype, tp_r)])
-            tp = [t for t in taken if t["steps"] >= 1]
-            wr = len(tp) / max(1, len(taken)) * 100
-            summary.append((etype, tp_r, len(taken), wr, cash, dd))
-            say("")
-            say(f"========== {etype} entry | ladder every 1:{tp_r} ==========")
-            say(f"Pumps found          : {stats['pumps']}   -> short setups formed: {stats['setups']}")
-            say(f"Trades taken         : {len(taken)}   (skipped - max open / no balance: {skipped})")
-            say(f"Coins traded         : {len({t['sym'] for t in taken})}")
-            say(f"Hit 1st target       : {len(tp)}   win rate {wr:.1f}%")
-            say(f"Stop-loss            : {sum(t['end'] == 'STOP' for t in taken)}")
-            if taken:
-                say(f"Avg stop distance    : {sum(t['dist'] for t in taken) / len(taken) * 100:.1f}%  "
-                    f"avg leverage {sum(t['lev'] for t in taken) / len(taken):.1f}x")
-            say(f"FINAL BALANCE        : ${cash:,.2f}   ({(cash / pp.START_BALANCE - 1) * 100:+.1f}%)")
-            say(f"Max drawdown         : {dd:.1f}%")
-            say("Month end balance    : " + "  ".join(f"{m[2:]}:${v:,.0f}" for m, v in sorted(months.items())))
-            say("Top 5 trades:")
-            for t in sorted(taken, key=lambda t: t.get("usd", 0), reverse=True)[:5]:
-                say(f"   {t['sym']:<16} {ist(t['t_in'])}  steps {t['steps']}  {t['end']:<13} ${t.get('usd', 0):,.2f}")
-            with open(f"short_trades_{etype}_tp{tp_r}.csv", "w", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["coin", "entry_IST", "exit_IST", "entry_price", "stop_dist_pct", "leverage",
-                            "risk_usd", "tp_steps", "exit", "pnl_usd"])
-                for t in taken:
-                    w.writerow([t["sym"], ist(t["t_in"]), ist(t["t_out"]), t["entry"],
-                                round(t["dist"] * 100, 2), t["lev"], round(t["risk_usd"], 2),
-                                t["steps"], t["end"], round(t.get("usd", 0), 2)])
+    summary, results = [], {}
+    for cb in combos:
+        cash, taken, skipped, dd, months = pp.run_wallet(all_trades[cb])
+        results[cb] = (cash, taken, skipped, dd, months)
+        tp = [t for t in taken if t["steps"] >= 1]
+        summary.append((cb, len(taken), len(tp) / max(1, len(taken)) * 100, cash, dd))
+    best = sorted(combos, key=lambda cb: results[cb][0], reverse=True)[:3]
+    for cb in best:
+        etype, tp_r, hold = cb
+        stats = all_stats[cb]
+        cash, taken, skipped, dd, months = results[cb]
+        tp = [t for t in taken if t["steps"] >= 1]
+        say("")
+        say(f"========== BEST: {etype} entry | ladder 1:{tp_r} | time exit {hold // 24} days ==========")
+        say(f"Pumps found          : {stats['pumps']}   -> short setups formed: {stats['setups']}")
+        say(f"Trades taken         : {len(taken)}   (skipped - max open / no balance: {skipped})")
+        say(f"Coins traded         : {len({t['sym'] for t in taken})}")
+        say(f"Hit 1st target       : {len(tp)}   win rate {len(tp) / max(1, len(taken)) * 100:.1f}%")
+        say(f"Stop-loss            : {sum(t['end'] == 'STOP' for t in taken)}   "
+            f"time exit: {sum(t['end'] == 'TIME EXIT' for t in taken)}")
+        if taken:
+            say(f"Avg stop distance    : {sum(t['dist'] for t in taken) / len(taken) * 100:.1f}%  "
+                f"avg leverage {sum(t['lev'] for t in taken) / len(taken):.1f}x")
+        say(f"FINAL BALANCE        : ${cash:,.2f}   ({(cash / pp.START_BALANCE - 1) * 100:+.1f}%)")
+        say(f"Max drawdown         : {dd:.1f}%")
+        say("Month end balance    : " + "  ".join(f"{m[2:]}:${v:,.0f}" for m, v in sorted(months.items())))
+    for cb in combos:
+        etype, tp_r, hold = cb
+        with open(f"short_trades_{etype}_tp{tp_r}_{hold // 24}d.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["coin", "entry_IST", "exit_IST", "entry_price", "stop_dist_pct", "leverage",
+                        "risk_usd", "tp_steps", "exit", "pnl_usd"])
+            for t in results[cb][1]:
+                w.writerow([t["sym"], ist(t["t_in"]), ist(t["t_out"]), t["entry"],
+                            round(t["dist"] * 100, 2), t["lev"], round(t["risk_usd"], 2),
+                            t["steps"], t["end"], round(t.get("usd", 0), 2)])
     say("")
     say("=================== SUMMARY (SHORT) ===================")
-    say(f"{'entry':>6} {'ladder':>7} {'trades':>7} {'win%':>6} {'final $':>12} {'max DD':>7}")
-    for e, tp_r, n, wr, cash, dd in summary:
-        say(f"{e:>6} {'1:' + str(tp_r):>7} {n:>7} {wr:>5.1f}% {cash:>12,.2f} {dd:>6.1f}%")
+    say(f"{'entry':>6} {'ladder':>6} {'exit':>5} {'trades':>7} {'win%':>6} {'final $':>10} {'max DD':>7}")
+    for (e, tp_r, hold), n, wr, cash, dd in summary:
+        say(f"{e:>6} {'1:' + str(tp_r):>6} {str(hold // 24) + 'd':>5} {n:>7} {wr:>5.1f}% {cash:>10,.0f} {dd:>6.1f}%")
     with open("pump_short_result.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
     say("Saved: pump_short_result.txt and short_trades_*.csv")
