@@ -40,12 +40,18 @@ from pump_backtest import get_symbols, get_klines, ist, HOUR_MS, DAYS
 # Test an OLDER year:  python3 pro_pump_backtest.py prev
 #   -> uses Dec 2024 - Dec 2025 (downloads it once into folder pump_data_prev, ~30 min first time)
 # SHORT only:        python3 pro_pump_backtest.py prev short   (or without prev for last year)
-PREV = "prev" in sys.argv[1:]
+# Which year:  (nothing) = last year, prev or 2 = 2 years back, 3 / 4 / 5 = 3, 4, 5 years back
+#   example:  python3 pro_pump_backtest.py 3
+YEAR = 2 if "prev" in sys.argv[1:] else 1
+for _a in sys.argv[1:]:
+    if _a.isdigit() and 1 <= int(_a) <= 5:
+        YEAR = int(_a)
+PREV = YEAR >= 2
 SHORT_MODE = "short" in sys.argv[1:]
 SIDE = -1 if SHORT_MODE else 1
 SIDE_NAME = "SHORT" if SHORT_MODE else "LONG"
-OFFSET_DAYS = 365 if PREV else 0
-CACHE_DIR = "pump_data_prev" if PREV else pb.CACHE_DIR
+OFFSET_DAYS = 365 * (YEAR - 1)
+CACHE_DIR = {1: pb.CACHE_DIR, 2: "pump_data_prev"}.get(YEAR, f"pump_data_y{YEAR}")
 pb.CACHE_DIR = CACHE_DIR
 
 _orig_get = pb.get
@@ -69,9 +75,14 @@ pb.get = _get_no_retry_on_400
 
 START_BALANCE = 1000.0
 MARGIN = 50.0
+# Leverage: default 5x. For 20x add 20x:   python3 pro_pump_backtest.py 20x   /   ... prev 20x
 LEV = 5
+for _a in sys.argv[1:]:
+    if _a.lower().endswith("x") and _a[:-1].isdigit():
+        LEV = int(_a[:-1])
 DCA_ADD = 10.0
-DCA_MOVES = [0.20, 0.22, 0.24, 0.26, 0.28]   # adverse price move from first entry for each add
+# DCA at -100%, -110%, -120%, -130%, -140% of the first $50 (5x: price -20%..-28%, 20x: -5%..-7%)
+DCA_MOVES = [r / LEV for r in (1.0, 1.1, 1.2, 1.3, 1.4)]
 MAX_LOSS = 100.0                              # 200% of first margin
 LONG_TP1, LONG_MAX = 10.0, 50.0               # +1000%, +5000% of margin in trade
 SHORT_TP1, SHORT_MAX = 2.5, 4.5               # +250%, +450%
@@ -359,12 +370,12 @@ def main():
         if n % 50 == 0:
             print(f"  checked {n}/{len(syms)}", flush=True)
 
-    say(f"{'OLDER YEAR ' if PREV else ''}PRO PUMP/DUMP BACKTEST {ist(start_ms)} -> {ist(end_ms)} IST | 5x | $1000 | $50 + DCA 5x$10 | "
+    say(f"{'YEAR -' + str(YEAR) + ' ' if PREV else ''}PRO PUMP/DUMP BACKTEST {ist(start_ms)} -> {ist(end_ms)} IST | {LEV}x | $1000 | $50 + DCA 5x$10 | "
         f"stop at -$100")
     rows = []
     for lv in LEVELS:
         rows.append(report(f"{lv} - {SIDE_NAME} only", trades[(lv, SIDE)]))
-    tag = ("_prev" if PREV else "") + ("_short" if SHORT_MODE else "")
+    tag = ({1: "", 2: "_prev"}.get(YEAR, f"_y{YEAR}")) + ("" if LEV == 5 else f"_{LEV}x") + ("_short" if SHORT_MODE else "")
     with open(f"pro_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["level", "side", "coin", "entry_IST", "exit_IST", "entry_price", "dca_adds",
