@@ -189,20 +189,28 @@ def main():
         return
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - DAYS * 24 * HOUR_MS
-    data = {}
-    for s in get_symbols():
+    # one coin at a time -> low memory (small server friendly)
+    combos = [(m, d, lev) for m, d in (("PLAIN", False), ("DCA", True)) for lev in LEVERAGES]
+    all_trades = {cb: [] for cb in combos}
+    syms = get_symbols()
+    ncoins = 0
+    print(f"Checking {len(syms)} coins ...", flush=True)
+    for n, s in enumerate(syms, 1):
         c = get_klines(s, start_ms, end_ms)       # reads from pump_data (downloads if missing)
         if len(c) > BREAKOUT_LOOKBACK + 30:
-            data[s] = c
-    say(f"PUMP + DCA BACKTEST  {ist(start_ms)} -> {ist(end_ms)} IST   LONG only   coins: {len(data)}")
+            ncoins += 1
+            for cb in combos:
+                all_trades[cb] += coin_trades(s, c, cb[2], cb[1])
+        del c
+        if n % 50 == 0:
+            print(f"  checked {n}/{len(syms)}", flush=True)
+    say(f"PUMP + DCA BACKTEST  {ist(start_ms)} -> {ist(end_ms)} IST   LONG only   coins: {ncoins}")
     say(f"Start ${START_BALANCE:.0f} | 1 unit = {UNIT_PCT}% of wallet (compounding) | "
         f"ladder: close 50% at every +1000%")
     summary = []
     for mode, dca in (("PLAIN", False), ("DCA", True)):
         for lev in LEVERAGES:
-            allt = []
-            for s, c in data.items():
-                allt += coin_trades(s, c, lev, dca)
+            allt = all_trades[(mode, dca, lev)]
             cash, taken, skipped, dd, months = run_wallet(allt, MAX_UNITS_DCA if dca else 1)
             tp = [t for t in taken if t["steps"] >= 1]
             liq = [t for t in taken if t["end"] == "LIQUIDATED"]
