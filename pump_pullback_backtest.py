@@ -178,21 +178,29 @@ def main():
         return
     end_ms = int(time.time() * 1000)
     start_ms = end_ms - DAYS * 24 * HOUR_MS
-    data = {}
-    for s in get_symbols():
+    # one coin at a time -> low memory (small server friendly)
+    combos = [(w, tp) for w in WAITS for tp in TP_RS]
+    all_trades = {cb: [] for cb in combos}
+    all_stats = {cb: {"pumps": 0, "setups": 0} for cb in combos}
+    syms = get_symbols()
+    ncoins = 0
+    print(f"Checking {len(syms)} coins ...", flush=True)
+    for n, s in enumerate(syms, 1):
         c = get_klines(s, start_ms, end_ms)
         if len(c) > BREAKOUT_LOOKBACK + 30:
-            data[s] = c
-    say(f"PUMP -> CORRECTION -> BOUNCE BACKTEST  {ist(start_ms)} -> {ist(end_ms)} IST  LONG only  coins {len(data)}")
+            ncoins += 1
+            for cb in combos:
+                all_trades[cb] += coin_trades(s, c, cb[0], cb[1], all_stats[cb])
+        del c
+        if n % 50 == 0:
+            print(f"  checked {n}/{len(syms)}", flush=True)
+    say(f"PUMP -> CORRECTION -> BOUNCE BACKTEST  {ist(start_ms)} -> {ist(end_ms)} IST  LONG only  coins {ncoins}")
     say(f"Start ${START_BALANCE:.0f} | risk {RISK_PCT}% of wallet per trade (compounding) | max {MAX_OPEN} open")
     summary = []
     for wait in WAITS:
         for tp_r in TP_RS:
-            stats = {"pumps": 0, "setups": 0}
-            allt = []
-            for s, c in data.items():
-                allt += coin_trades(s, c, wait, tp_r, stats)
-            cash, taken, skipped, dd, months = run_wallet(allt)
+            stats = all_stats[(wait, tp_r)]
+            cash, taken, skipped, dd, months = run_wallet(all_trades[(wait, tp_r)])
             tp = [t for t in taken if t["steps"] >= 1]
             wr = len(tp) / max(1, len(taken)) * 100
             summary.append((wait, tp_r, len(taken), wr, cash, dd))
