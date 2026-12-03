@@ -196,7 +196,13 @@ def main():
     ncoins = 0
     print(f"Checking {len(syms)} coins ...", flush=True)
     for n, s in enumerate(syms, 1):
-        c = get_klines(s, start_ms, end_ms)       # reads from pump_data (downloads if missing)
+        if not os.path.exists(os.path.join(CACHE_DIR, s + ".json")):
+            continue                              # no data from first run -> skip (no download)
+        try:
+            c = get_klines(s, start_ms, end_ms)
+        except Exception as e:
+            print("skip", s, e, flush=True)
+            continue
         if len(c) > BREAKOUT_LOOKBACK + 30:
             ncoins += 1
             for cb in combos:
