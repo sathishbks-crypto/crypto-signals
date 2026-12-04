@@ -7,6 +7,7 @@ Money rules are the same as pro_pump_backtest.py:
 
     python3 vol_breakout_backtest.py          (last year)
     python3 vol_breakout_backtest.py prev     (the year before)
+    add  dca0  for no DCA (stop at -100% = -$50):   python3 vol_breakout_backtest.py dca0
 
 SIGNAL (checked on every closed 1h candle):
  1. Volume surge: last 24h volume >= 5x (NORMAL) / 10x (STRICT) the coin's 30-day daily average,
@@ -99,7 +100,7 @@ def main():
     say(f"{'YEAR BEFORE - ' if pp.PREV else ''}VOLUME SURGE BREAKOUT {ist(start_ms)} -> {ist(end_ms)} IST | "
         f"{pp.LEV}x | ${pp.START_BALANCE:.0f} | $50 + DCA {pp.N_DCA}x$10 | stop -${pp.MAX_LOSS:.0f}")
     rows = [pp.report(f"{lv} - LONG only", trades[lv]) for lv in LEVELS]
-    tag = "_prev" if pp.PREV else ""
+    tag = ("_prev" if pp.PREV else "") + ("" if pp.N_DCA == 5 else f"_dca{pp.N_DCA}")
     with open(f"vol_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["level", "coin", "entry_IST", "exit_IST", "entry_price", "dca_adds",
