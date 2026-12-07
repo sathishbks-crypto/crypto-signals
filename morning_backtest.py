@@ -13,8 +13,8 @@ Rules (times in IST, daily candle opens 5:30 AM IST):
       below 3.50%       -> SHORT
       3.51% and above   -> LONG
       (exactly 3.50-3.51 -> no trade)
- 3. Entry at the 10:30 AM price. Stop-loss = price moves 0.5% against us.
-    Take-profit = price moves 1% for us. No time exit (trade runs until TP or SL).
+ 3. Entry at the 10:30 AM price. Three stop/target sets tested on coin price:
+    SL 1% / TP 2%,  SL 2% / TP 4%,  SL 3% / TP 6%. No time exit (trade runs until TP or SL).
  4. $1000 wallet, $50 margin per trade, tested with 5x and 10x.
     Binance taker fee 0.05% on entry and exit is included.
  5. TP/SL checked on 1-minute candles. If both are touched in the same minute -> counted as SL.
@@ -33,7 +33,7 @@ MARGIN = 50.0
 LEVERAGES = [5, 10]
 WATCH_MIN, WATCH_MAX = 3.00, 3.99
 SPLIT_SHORT_BELOW, SPLIT_LONG_FROM = 3.50, 3.51
-SL_PCT, TP_PCT = 0.5, 1.0
+SETS = [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)]     # (stop-loss %, take-profit %) of coin price
 FEE = 0.0005
 MAX_WAIT_MIN = 7 * 1440            # stop following a trade after 7 days (should never be needed)
 
@@ -104,7 +104,7 @@ def symbols():
                   and s.get("status") == "TRADING")
 
 
-def run_trade(sym, side, t_entry):
+def run_trade(sym, side, t_entry, SL_PCT, TP_PCT):
     """Returns dict with result using 1m candles from 10:30 IST."""
     m = cached(f"{sym}_1m_{t_entry}", lambda: klines(sym, "1m", t_entry, t_entry + 300 * 60_000, 300))
     if not m:
@@ -200,7 +200,7 @@ def main():
             print(f"  checked {n}/{len(syms)}", flush=True)
 
     # pass 2: pick coins (all, or top N by volume that day) and run the trades on 1m candles
-    trades = []
+    trades = {}
     print("Running trades on 1-minute candles ...", flush=True)
     for d in sorted(days):
         rows_d = days[d]
@@ -212,25 +212,29 @@ def main():
             side = -1 if ch1030 < SPLIT_SHORT_BELOW else (1 if ch1030 >= SPLIT_LONG_FROM else 0)
             if not side:
                 continue
-            try:
-                r = run_trade(s, side, d + 5 * H)
-            except Exception as ex:
-                print("skip trade", s, ex, flush=True)
-                r = None
-            if r:
-                trades.append({"sym": s, "side": side, "day": ist(d)[:10],
-                               "ch930": ch930, "ch1030": ch1030, "t_in": d + 5 * H, **r})
+            for st in SETS:
+                try:
+                    r = run_trade(s, side, d + 5 * H, st[0], st[1])
+                except Exception as ex:
+                    print("skip trade", s, ex, flush=True)
+                    r = None
+                if r:
+                    trades.setdefault(st, []).append({"sym": s, "side": side, "day": ist(d)[:10],
+                                                      "ch930": ch930, "ch1030": ch1030,
+                                                      "t_in": d + 5 * H, **r})
 
     say("")
     say(f"MORNING 3% STRATEGY  {ist(first_day)[:10]} -> {ist(today0)[:10]}  ({DAYS} days)  "
         f"coins: {'TOP ' + str(TOP_N) + ' by 24h volume' if TOP_N else 'ALL'}")
     say(f"Watchlist +{WATCH_MIN}%..+{WATCH_MAX}% at 9:30 | 10:30: <{SPLIT_SHORT_BELOW}% SHORT, "
-        f">={SPLIT_LONG_FROM}% LONG | SL {SL_PCT}% TP {TP_PCT}% | $1000 wallet, $50 per trade")
+        f">={SPLIT_LONG_FROM}% LONG | $1000 wallet, $50 per trade")
     rows = []
-    for lev in LEVERAGES:
-        cash, taken, skipped, dd = wallet(trades, lev)
+    for SL_PCT, TP_PCT in SETS:
+      for lev in LEVERAGES:
+        cash, taken, skipped, dd = wallet(trades.get((SL_PCT, TP_PCT), []), lev)
         say("")
-        say(f"========== {lev}x  (TP = +{TP_PCT * lev:.0f}% , SL = -{SL_PCT * lev:.1f}% of $50) ==========")
+        say(f"===== SL {SL_PCT:g}% / TP {TP_PCT:g}%  {lev}x  (TP = +{TP_PCT * lev:.0f}% , "
+            f"SL = -{SL_PCT * lev:.0f}% of $50) =====")
         for name, sd in (("LONG", 1), ("SHORT", -1)):
             g = [t for t in taken if t["side"] == sd]
             w = sum(t["res"] == "TP" for t in g)
@@ -247,8 +251,8 @@ def main():
             for t in taken:
                 months[t["day"][:7]] = months.get(t["day"][:7], 0) + t["pnl"]
             say("Monthly P/L   : " + "  ".join(f"{k[2:]}:{v:+.0f}" for k, v in sorted(months.items())))
-        rows.append((lev, len(taken), w, l, cash, dd))
-        with open(f"morning_trades{TAG}_{lev}x.csv", "w", newline="") as f:
+        rows.append((f"{SL_PCT:g}/{TP_PCT:g}", lev, len(taken), w, l, cash, dd))
+        with open(f"morning_trades{TAG}_sl{SL_PCT:g}_{lev}x.csv", "w", newline="") as f:
             wr = csv.writer(f)
             wr.writerow(["day", "coin", "side", "chg_930_pct", "chg_1030_pct", "entry", "exit",
                          "exit_time_IST", "result", "pnl_usd"])
@@ -258,12 +262,12 @@ def main():
                              ist(t["t_out"]), t["res"], round(t["pnl"], 2)])
     say("")
     say("=================== SUMMARY ===================")
-    say(f"{'lev':>4} {'trades':>7} {'TP':>5} {'SL':>5} {'win%':>6} {'final $':>10} {'max DD':>7}")
-    for lev, n, w, l, cash, dd in rows:
-        say(f"{lev:>3}x {n:>7} {w:>5} {l:>5} {w / max(1, w + l) * 100:>5.1f}% {cash:>10,.2f} {dd:>6.1f}%")
+    say(f"{'SL/TP%':>7} {'lev':>4} {'trades':>7} {'TP':>5} {'SL':>5} {'win%':>6} {'final $':>10} {'max DD':>7}")
+    for st, lev, n, w, l, cash, dd in rows:
+        say(f"{st:>7} {lev:>3}x {n:>7} {w:>5} {l:>5} {w / max(1, w + l) * 100:>5.1f}% {cash:>10,.2f} {dd:>6.1f}%")
     with open(f"morning_result{TAG}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
-    say(f"Saved: morning_result{TAG}.txt and morning_trades{TAG}_5x.csv / _10x.csv")
+    say(f"Saved: morning_result{TAG}.txt and morning_trades{TAG}_*.csv")
 
 
 if __name__ == "__main__":
