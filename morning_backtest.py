@@ -2,7 +2,10 @@
 """
 MORNING 3% STRATEGY - last 30 days - Binance USDT-M Futures
 
-    python3 morning_backtest.py            (first run downloads data, about 10-20 min)
+    python3 morning_backtest.py            (last 30 days, about 10-20 min first time)
+    python3 morning_backtest.py 365        (last 1 year, about 1-1.5 hours first time)
+    add top50 -> only coins that are in the TOP 50 by 24h trading volume at 5:30 AM that day:
+    python3 morning_backtest.py top50      /   python3 morning_backtest.py 365 top50
 
 Rules (times in IST, daily candle opens 5:30 AM IST):
  1. Watchlist: coins whose price at 9:30 AM is +3.00% to +3.99% above the 5:30 AM day open.
@@ -16,10 +19,15 @@ Rules (times in IST, daily candle opens 5:30 AM IST):
     Binance taker fee 0.05% on entry and exit is included.
  5. TP/SL checked on 1-minute candles. If both are touched in the same minute -> counted as SL.
 """
-import csv, json, os, time, urllib.request, urllib.parse, urllib.error
+import csv, json, os, sys, time, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 
-DAYS = 30
+DAYS = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 30
+TOP_N = 0
+for _a in sys.argv[1:]:
+    if _a.startswith("top") and _a[3:].isdigit():
+        TOP_N = int(_a[3:])
+TAG = ("" if DAYS == 30 else f"_{DAYS}d") + (f"_top{TOP_N}" if TOP_N else "")
 START_BALANCE = 1000.0
 MARGIN = 50.0
 LEVERAGES = [5, 10]
@@ -49,6 +57,7 @@ def get(path, params):
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     for attempt in range(5):
         try:
+            time.sleep(0.3)                    # stay under Binance request limit
             with urllib.request.urlopen(url, timeout=30) as r:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
@@ -78,11 +87,13 @@ def klines(sym, interval, start, end, limit=1500):
                                     "endTime": end - 1, "limit": limit})
         if not d:
             break
-        out += [[k[0], float(k[1]), float(k[2]), float(k[3]), float(k[4])] for k in d]
+        if interval == "1h":     # keep quote volume too (for the top-N filter)
+            out += [[k[0], float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[7])] for k in d]
+        else:
+            out += [[k[0], float(k[1]), float(k[2]), float(k[3]), float(k[4])] for k in d]
         t = d[-1][0] + (H if interval == "1h" else 60_000)
         if len(d) < limit:
             break
-        time.sleep(0.15)
     return out
 
 
@@ -95,7 +106,7 @@ def symbols():
 
 def run_trade(sym, side, t_entry):
     """Returns dict with result using 1m candles from 10:30 IST."""
-    m = cached(f"{sym}_1m_{t_entry}", lambda: klines(sym, "1m", t_entry, t_entry + 1500 * 60_000))
+    m = cached(f"{sym}_1m_{t_entry}", lambda: klines(sym, "1m", t_entry, t_entry + 300 * 60_000, 300))
     if not m:
         return None
     entry = m[0][1]
@@ -167,10 +178,11 @@ def main():
     end_1h = today0 + 5 * H
     syms = symbols()
     print(f"Checking {len(syms)} coins for the last {DAYS} days ...", flush=True)
-    trades = []
+    # pass 1: for every coin and day keep 24h volume before 5:30, and the 9:30 / 10:30 change
+    days = {}            # day -> list of (sym, vol24, ch930, ch1030)
     for n, s in enumerate(syms, 1):
         try:
-            c = cached(f"{s}_1h_{first_day}", lambda: klines(s, "1h", first_day, end_1h))
+            c = cached(f"{s}_1hv_{first_day}", lambda: klines(s, "1h", first_day - 24 * H, end_1h))
         except Exception as ex:
             print("skip", s, ex, flush=True)
             continue
@@ -179,26 +191,39 @@ def main():
         while d <= today0:
             k0, k3, k4 = by_t.get(d), by_t.get(d + 3 * H), by_t.get(d + 4 * H)
             if k0 and k3 and k4 and k0[1] > 0:
+                vol24 = sum(by_t[t][5] for t in range(d - 24 * H, d, H) if t in by_t)
                 ch930 = (k3[4] / k0[1] - 1) * 100     # 9:30 IST = close of 03:00 UTC candle
                 ch1030 = (k4[4] / k0[1] - 1) * 100    # 10:30 IST = close of 04:00 UTC candle
-                if WATCH_MIN <= ch930 <= WATCH_MAX:
-                    side = -1 if ch1030 < SPLIT_SHORT_BELOW else (1 if ch1030 >= SPLIT_LONG_FROM else 0)
-                    if side:
-                        try:
-                            r = run_trade(s, side, d + 5 * H)
-                        except Exception as ex:
-                            print("skip trade", s, ex, flush=True)
-                            r = None
-                        if r:
-                            trades.append({"sym": s, "side": side, "day": ist(d)[:10],
-                                           "ch930": ch930, "ch1030": ch1030,
-                                           "t_in": d + 5 * H, **r})
+                days.setdefault(d, []).append((s, vol24, ch930, ch1030))
             d += 24 * H
         if n % 50 == 0:
-            print(f"  checked {n}/{len(syms)}  (trades so far {len(trades)})", flush=True)
+            print(f"  checked {n}/{len(syms)}", flush=True)
+
+    # pass 2: pick coins (all, or top N by volume that day) and run the trades on 1m candles
+    trades = []
+    print("Running trades on 1-minute candles ...", flush=True)
+    for d in sorted(days):
+        rows_d = days[d]
+        if TOP_N:
+            rows_d = sorted(rows_d, key=lambda x: x[1], reverse=True)[:TOP_N]
+        for s, vol24, ch930, ch1030 in rows_d:
+            if not (WATCH_MIN <= ch930 <= WATCH_MAX):
+                continue
+            side = -1 if ch1030 < SPLIT_SHORT_BELOW else (1 if ch1030 >= SPLIT_LONG_FROM else 0)
+            if not side:
+                continue
+            try:
+                r = run_trade(s, side, d + 5 * H)
+            except Exception as ex:
+                print("skip trade", s, ex, flush=True)
+                r = None
+            if r:
+                trades.append({"sym": s, "side": side, "day": ist(d)[:10],
+                               "ch930": ch930, "ch1030": ch1030, "t_in": d + 5 * H, **r})
 
     say("")
-    say(f"MORNING 3% STRATEGY  {ist(first_day)[:10]} -> {ist(today0)[:10]}  ({DAYS} days)")
+    say(f"MORNING 3% STRATEGY  {ist(first_day)[:10]} -> {ist(today0)[:10]}  ({DAYS} days)  "
+        f"coins: {'TOP ' + str(TOP_N) + ' by 24h volume' if TOP_N else 'ALL'}")
     say(f"Watchlist +{WATCH_MIN}%..+{WATCH_MAX}% at 9:30 | 10:30: <{SPLIT_SHORT_BELOW}% SHORT, "
         f">={SPLIT_LONG_FROM}% LONG | SL {SL_PCT}% TP {TP_PCT}% | $1000 wallet, $50 per trade")
     rows = []
@@ -217,8 +242,13 @@ def main():
         say(f"TOTAL : {len(taken):>4} trades (skipped, no free balance: {skipped}) | "
             f"win {w / max(1, w + l) * 100:.1f}%")
         say(f"FINAL BALANCE : ${cash:,.2f}  ({(cash / START_BALANCE - 1) * 100:+.1f}%)   max drawdown {dd:.1f}%")
+        if DAYS > 31:
+            months = {}
+            for t in taken:
+                months[t["day"][:7]] = months.get(t["day"][:7], 0) + t["pnl"]
+            say("Monthly P/L   : " + "  ".join(f"{k[2:]}:{v:+.0f}" for k, v in sorted(months.items())))
         rows.append((lev, len(taken), w, l, cash, dd))
-        with open(f"morning_trades_{lev}x.csv", "w", newline="") as f:
+        with open(f"morning_trades{TAG}_{lev}x.csv", "w", newline="") as f:
             wr = csv.writer(f)
             wr.writerow(["day", "coin", "side", "chg_930_pct", "chg_1030_pct", "entry", "exit",
                          "exit_time_IST", "result", "pnl_usd"])
@@ -231,9 +261,9 @@ def main():
     say(f"{'lev':>4} {'trades':>7} {'TP':>5} {'SL':>5} {'win%':>6} {'final $':>10} {'max DD':>7}")
     for lev, n, w, l, cash, dd in rows:
         say(f"{lev:>3}x {n:>7} {w:>5} {l:>5} {w / max(1, w + l) * 100:>5.1f}% {cash:>10,.2f} {dd:>6.1f}%")
-    with open("morning_result.txt", "w") as f:
+    with open(f"morning_result{TAG}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
-    say("Saved: morning_result.txt and morning_trades_5x.csv / morning_trades_10x.csv")
+    say(f"Saved: morning_result{TAG}.txt and morning_trades{TAG}_5x.csv / _10x.csv")
 
 
 if __name__ == "__main__":
