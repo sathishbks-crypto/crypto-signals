@@ -3,7 +3,12 @@
 MULTI-TIMEFRAME PRO STRATEGY (4h trend + 1h setup + 15m trigger) - LONG and SHORT
 Binance USDT-M Futures, top 100 coins by volume, last 1 year.
 
-    python3 mtf_backtest.py          (first run downloads 15m data, about 15-25 min)
+    python3 mtf_backtest.py          (last 1 year; first run downloads 15m data, about 15-25 min)
+    python3 mtf_backtest.py prev     (the year before; downloads that year's data first time)
+Tests leverage 5x, 10x and 20x with the same signals. Stop / targets stay in % of margin
+(-100% / +100% / +200%), so price distances are 20/20/40% at 5x, 10/10/20% at 10x, 5/5/10% at 20x.
+Also prints "ALL SIGNALS": how every signal ended if each one had been taken with $100
+(no wallet limit) - shows whether the strategy works on all signals, not only the ones taken.
 
 MONEY
  - Wallet $2000. Margin per trade = 5% of the wallet at that moment ($100 at $2000, $200 at $4000).
@@ -27,12 +32,13 @@ SETUP (what a professional trader checks, all three timeframes must agree)
  One trade per coin at a time, then 24h cooldown on that coin.
 Entry at the next 15m candle open. TP/SL checked on 15m candles (both in the same candle -> SL).
 """
-import csv, json, os, time, urllib.request, urllib.parse, urllib.error
+import csv, json, os, sys, time, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 
 START = 2000.0
 MARGIN_PCT = 5.0
-LEV = 5
+LEVERAGES = [5, 10, 20]
+PREV = "prev" in sys.argv[1:]
 SL_ROI, TP1_ROI, TP2_ROI = 1.0, 1.0, 2.0
 FEE = 0.0005
 FUNDING_8H = 0.0001
@@ -43,7 +49,7 @@ WARMUP_DAYS = 40
 COOLDOWN_BARS = 96
 
 BASE = "https://fapi.binance.com"
-CACHE = "mtf_data"
+CACHE = "mtf_data_prev" if PREV else "mtf_data"
 M15, H1, H4 = 900_000, 3_600_000, 14_400_000
 IST = timezone(timedelta(hours=5, minutes=30))
 STABLE = {"USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "BUSDUSDT", "USDPUSDT", "DAIUSDT"}
@@ -204,7 +210,7 @@ def find_signals(c15, btc4, start_ms):
     return sig
 
 
-def simulate(c, ei, side):
+def simulate(c, ei, side, LEV):
     """result per $1 of margin."""
     entry = c[ei][1]
     q = LEV / entry
@@ -264,14 +270,14 @@ def wallet(trades):
 
 
 def main():
-    now = int(time.time() * 1000)
+    now = int(time.time() * 1000) - (365 * 86_400_000 if PREV else 0)
     start_ms = now - DAYS * 86_400_000
     dl_start = start_ms - WARMUP_DAYS * 86_400_000
     syms = top_symbols()
     print(f"Top {len(syms)} coins. Downloading / checking 15m data ...", flush=True)
     btc = klines15("BTCUSDT", dl_start, now)
     btc4 = frame(aggregate(btc, H4)) if btc else None
-    trades = []
+    trades = {lev: [] for lev in LEVERAGES}
     for n, s in enumerate(syms, 1):
         try:
             c = klines15(s, dl_start, now)
@@ -281,36 +287,62 @@ def main():
         if len(c) < 5000:
             continue
         for ei, side in find_signals(c, btc4 if s != "BTCUSDT" else None, start_ms):
-            r = simulate(c, ei, side)
-            trades.append({"sym": s, "side": side, "t_in": c[ei][0], "t_out": c[r["exit"]][0],
-                           "entry": c[ei][1], **r})
+            for lev in LEVERAGES:
+                r = simulate(c, ei, side, lev)
+                trades[lev].append({"sym": s, "side": side, "t_in": c[ei][0], "t_out": c[r["exit"]][0],
+                                    "entry": c[ei][1], **r})
         if n % 10 == 0:
-            print(f"  checked {n}/{len(syms)}  (signals so far {len(trades)})", flush=True)
+            print(f"  checked {n}/{len(syms)}  (signals so far {len(trades[LEVERAGES[0]])})", flush=True)
 
-    cash, taken, skipped, dd, months = wallet(trades)
     say("")
-    say(f"MULTI-TIMEFRAME PRO STRATEGY {ist(start_ms)[:10]} -> {ist(now)[:10]} | top {TOP_N} coins | "
-        f"$2000 | 5% per trade (compounding) | 5x | SL -100% | +100% half, +200% rest")
-    for name, sd in (("LONG", 1), ("SHORT", -1)):
-        g = [t for t in taken if t["side"] == sd]
-        tp1 = sum(t["end"] in ("TP2", "BE after TP1", "OPEN (TP1 done)") for t in g)
-        say(f"{name:<6}: {len(g):>4} trades | hit +100%: {tp1:>4} | hit +200%: "
-            f"{sum(t['end'] == 'TP2' for t in g):>4} | SL: {sum(t['end'] == 'SL' for t in g):>4} | "
-            f"win {tp1 / max(1, len(g)) * 100:5.1f}% | P/L ${sum(t['usd'] for t in g):,.2f}")
-    tp1 = sum(t["end"] in ("TP2", "BE after TP1", "OPEN (TP1 done)") for t in taken)
-    say(f"TOTAL : {len(taken)} trades (skipped - max {MAX_OPEN} open / no cash: {skipped}) | "
-        f"win {tp1 / max(1, len(taken)) * 100:.1f}%")
-    say(f"FINAL BALANCE : ${cash:,.2f}   ({(cash / START - 1) * 100:+.1f}%)   max drawdown {dd:.1f}%")
-    say("Month end     : " + "  ".join(f"{m[2:]}:${v:,.0f}" for m, v in sorted(months.items())))
-    with open("mtf_trades.csv", "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["coin", "side", "entry_IST", "exit_IST", "entry_price", "margin_usd", "result", "pnl_usd"])
-        for t in taken:
-            w.writerow([t["sym"], "LONG" if t["side"] == 1 else "SHORT", ist(t["t_in"]), ist(t["t_out"]),
-                        t["entry"], round(t["margin"], 2), t["end"], round(t["usd"], 2)])
-    with open("mtf_result.txt", "w") as f:
+    say(f"{'YEAR BEFORE - ' if PREV else ''}MULTI-TIMEFRAME PRO STRATEGY {ist(start_ms)[:10]} -> "
+        f"{ist(now)[:10]} | top {TOP_N} coins | $2000 | 5% per trade (compounding) | "
+        f"SL -100% | +100% half, +200% rest")
+    rows = []
+    won_ends = ("TP2", "BE after TP1", "OPEN (TP1 done)")
+    for lev in LEVERAGES:
+        allt = trades[lev]
+        cash, taken, skipped, dd, months = wallet(allt)
+        say("")
+        say(f"========== {lev}x  (price: stop {100 / lev:.0f}%, +100% at {100 / lev:.0f}%, "
+            f"+200% at {200 / lev:.0f}%) ==========")
+        for name, sd in (("LONG", 1), ("SHORT", -1)):
+            g = [t for t in taken if t["side"] == sd]
+            tp1 = sum(t["end"] in won_ends for t in g)
+            say(f"{name:<6}: {len(g):>4} trades | hit +100%: {tp1:>4} | hit +200%: "
+                f"{sum(t['end'] == 'TP2' for t in g):>4} | SL: {sum(t['end'] == 'SL' for t in g):>4} | "
+                f"win {tp1 / max(1, len(g)) * 100:5.1f}% | P/L ${sum(t['usd'] for t in g):,.2f}")
+        tp1 = sum(t["end"] in won_ends for t in taken)
+        say(f"TOTAL : {len(taken)} trades (skipped - max {MAX_OPEN} open / no cash: {skipped}) | "
+            f"win {tp1 / max(1, len(taken)) * 100:.1f}%")
+        say(f"FINAL BALANCE : ${cash:,.2f}   ({(cash / START - 1) * 100:+.1f}%)   max drawdown {dd:.1f}%")
+        say("Month end     : " + "  ".join(f"{m[2:]}:${v:,.0f}" for m, v in sorted(months.items())))
+        # every signal, no wallet limit
+        aw = sum(t["end"] in won_ends for t in allt)
+        asl = sum(t["end"] == "SL" for t in allt)
+        avg = sum(t["pnl"] for t in allt) / max(1, len(allt)) * 100
+        say(f"ALL SIGNALS   : {len(allt)} signals | hit +100%: {aw} ({aw / max(1, len(allt)) * 100:.1f}%) | "
+            f"SL: {asl} | average result per trade {avg:+.1f}% of margin | "
+            f"if each took $100: ${sum(t['pnl'] for t in allt) * 100:,.0f}")
+        rows.append((lev, len(taken), tp1 / max(1, len(taken)) * 100, cash, dd, len(allt),
+                     aw / max(1, len(allt)) * 100, avg))
+        tag = ("_prev" if PREV else "") + f"_{lev}x"
+        with open(f"mtf_trades{tag}.csv", "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["coin", "side", "entry_IST", "exit_IST", "entry_price", "margin_usd", "result", "pnl_usd"])
+            for t in taken:
+                w.writerow([t["sym"], "LONG" if t["side"] == 1 else "SHORT", ist(t["t_in"]),
+                            ist(t["t_out"]), t["entry"], round(t["margin"], 2), t["end"], round(t["usd"], 2)])
+    say("")
+    say("============================== SUMMARY ==============================")
+    say(f"{'lev':>4} {'trades':>7} {'win%':>6} {'final $':>10} {'max DD':>7} | "
+        f"{'ALL signals':>11} {'win%':>6} {'avg/trade':>10}")
+    for lev, n, wr, cash, dd, na, wa, avg in rows:
+        say(f"{lev:>3}x {n:>7} {wr:>5.1f}% {cash:>10,.0f} {dd:>6.1f}% | {na:>11} {wa:>5.1f}% {avg:>+9.1f}%")
+    tag = "_prev" if PREV else ""
+    with open(f"mtf_result{tag}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
-    say("Saved: mtf_result.txt and mtf_trades.csv")
+    say(f"Saved: mtf_result{tag}.txt and mtf_trades{tag}_5x/10x/20x.csv")
 
 
 if __name__ == "__main__":
