@@ -104,6 +104,8 @@ def http_json(url, tries=3):
                 return json.loads(r.read().decode())
         except urllib.error.HTTPError as e:
             last = e
+            if e.code in (400, 404, 422):              # a wrong request will not work on retry
+                break
             time.sleep(3 * (a + 1) if e.code == 429 else 1.5)
         except Exception as e:
             last = e
@@ -117,9 +119,12 @@ def candles(sym, interval, days):
     err = None
     for host in ("query1", "query2"):
         try:
+            # Yahoo keeps 15-minute candles for 60 days only: ask with range=60d
+            # (asking even a few days further back gives "HTTP Error 422")
+            span = ("range=60d" if interval != "60m" else
+                    f"period1={int(time.time()) - days * 86400}&period2={int(time.time())}")
             j = http_json(f"https://{host}.finance.yahoo.com/v8/finance/chart/{q}"
-                          f"?period1={int(time.time()) - days * 86400}&period2={int(time.time())}"
-                          f"&interval={interval}&includePrePost=false")
+                          f"?{span}&interval={interval}&includePrePost=false")
             res = j["chart"]["result"][0]
             break
         except Exception as e:
