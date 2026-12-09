@@ -4,6 +4,8 @@ NSE MORNING 3% INTRADAY STRATEGY (for Kotak Neo MIS intraday) - backtest
 
     python3 nse_morning_intraday.py          -> last 60 days, exact 9:30 / 10:30 times (5-minute candles)
     add tp1.5 for 1:3 (stop 0.5%, target 1.5%):  python3 nse_morning_intraday.py tp1.5   /  ... year tp1.5
+    add  all  to check ALL NSE stocks (EQ series, price >= Rs 1,000; 5x assumed for all):
+         python3 nse_morning_intraday.py all
     python3 nse_morning_intraday.py year     -> last 1 year, approximate: 10:15 / 11:15 (1-hour candles)
        (free intraday data: 5-minute only for the last 60 days, 1-hour for longer)
 
@@ -24,6 +26,7 @@ import csv, json, os, sys, time, urllib.request, urllib.parse
 from datetime import datetime, timezone, timedelta
 
 YEAR_MODE = "year" in sys.argv[1:]
+ALL_MODE = "all" in sys.argv[1:]     # all NSE stocks (EQ series), not only Nifty 500 F&O stocks
 START = 100000.0
 MARGIN_PCT = 5.0
 LEV = 5
@@ -71,6 +74,17 @@ def fetch(url):
 
 
 def stock_list():
+    if ALL_MODE:
+        p = "nse_all_stocks.txt"
+        if not os.path.exists(p):
+            rows = fetch("https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv").decode(
+                "utf-8", "ignore").splitlines()
+            syms = [r.split(",")[0].strip().upper() for r in rows[1:]
+                    if r.count(",") >= 2 and r.split(",")[2].strip() == "EQ"]
+            with open(p, "w") as f:
+                f.write("\n".join(syms) + "\n")
+        with open(p) as f:
+            return [x.strip() for x in f if x.strip()], False
     if os.path.exists("nse_stocks.txt"):
         with open("nse_stocks.txt") as f:
             n500 = [x.strip().upper() for x in f if x.strip()]
@@ -146,7 +160,7 @@ def run_day(bars, prev_close):
 
 def main():
     syms, fo_ok = stock_list()
-    print(f"Checking {len(syms)} stocks ({'F&O list' if fo_ok else 'Nifty 500'}) ...", flush=True)
+    print(f"Checking {len(syms)} stocks ({'ALL NSE' if ALL_MODE else ('F&O list' if fo_ok else 'Nifty 500')}) ...", flush=True)
     signals = {}
     for n, s in enumerate(syms, 1):
         try:
@@ -188,7 +202,7 @@ def main():
 
     say("")
     say(f"NSE MORNING 3% INTRADAY  {'1 YEAR (approx 10:15 / 11:15, 1h candles)' if YEAR_MODE else 'LAST 60 DAYS (exact 9:30 / 10:30, 5m candles)'}")
-    say(f"Stocks >= Rs {MIN_PRICE:,.0f} | watch +{WATCH_MIN}..+{WATCH_MAX}% | <{SPLIT}% SELL, >={SPLIT}% BUY | "
+    say(f"{'ALL NSE stocks' if ALL_MODE else 'Nifty 500 F&O stocks'} >= Rs {MIN_PRICE:,.0f} | watch +{WATCH_MIN}..+{WATCH_MAX}% | <{SPLIT}% SELL, >={SPLIT}% BUY | "
         f"SL {SL * 100}% TP {TP * 100}% | Rs 1,00,000, 5% margin x {LEV}x | brokerage Rs {BROKERAGE_PER_ORDER:.0f}/order")
     for name, sd in (("BUY", 1), ("SELL", -1)):
         g = [t for t in taken if t["side"] == sd]
@@ -200,7 +214,7 @@ def main():
     say(f"Charges paid: Rs {sum(qty_cost(t) for t in taken):,.0f}")
     say(f"FINAL BALANCE: Rs {bal:,.0f}   ({(bal / START - 1) * 100:+.1f}%)   max drawdown {dd:.1f}%")
     say("Monthly P/L  : " + "  ".join(f"{m[2:]}:{v:+,.0f}" for m, v in sorted(months.items())))
-    tag = ("_1y" if YEAR_MODE else "_60d") + ("" if (SL, TP) == (0.005, 0.010) else f"_sl{SL * 100:g}_tp{TP * 100:g}")
+    tag = ("_1y" if YEAR_MODE else "_60d") + ("_all" if ALL_MODE else "") + ("" if (SL, TP) == (0.005, 0.010) else f"_sl{SL * 100:g}_tp{TP * 100:g}")
     with open(f"nse_morning_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["date", "stock", "side", "chg_watch_pct", "chg_decide_pct", "entry", "exit", "exit_time",
