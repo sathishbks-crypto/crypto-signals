@@ -22,7 +22,7 @@ RULES
  6. Charges: statutory charges (STT, exchange, stamp, GST, SEBI) ~0.035% + brokerage
     BROKERAGE_PER_ORDER on each buy and sell. Change it below to match your Kotak Neo plan.
 """
-import csv, json, os, sys, time, urllib.request, urllib.parse
+import csv, json, os, sys, time, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta
 
 YEAR_MODE = "year" in sys.argv[1:]
@@ -67,6 +67,11 @@ def fetch(url):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=30) as r:
                 return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404, 422):          # no data for this stock -> don't retry
+                raise RuntimeError(f"{url} -> {e}")
+            last = e
+            time.sleep(2 * (a + 1))
         except Exception as e:
             last = e
             time.sleep(2 * (a + 1))
