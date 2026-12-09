@@ -3,6 +3,7 @@
 NSE MORNING 3% INTRADAY STRATEGY (for Kotak Neo MIS intraday) - backtest
 
     python3 nse_morning_intraday.py          -> last 60 days, exact 9:30 / 10:30 times (5-minute candles)
+    add tp1.5 for 1:3 (stop 0.5%, target 1.5%):  python3 nse_morning_intraday.py tp1.5   /  ... year tp1.5
     python3 nse_morning_intraday.py year     -> last 1 year, approximate: 10:15 / 11:15 (1-hour candles)
        (free intraday data: 5-minute only for the last 60 days, 1-hour for longer)
 
@@ -30,6 +31,12 @@ MAX_PER_DAY = 20
 MIN_PRICE = 1000.0
 WATCH_MIN, WATCH_MAX, SPLIT = 3.00, 3.99, 3.50
 SL, TP = 0.005, 0.010
+# change from the command line, e.g.  python3 nse_morning_intraday.py tp1.5   (SL 0.5%, TP 1.5% = 1:3)
+for _a in sys.argv[1:]:
+    if _a.startswith("tp"):
+        TP = float(_a[2:]) / 100
+    if _a.startswith("sl"):
+        SL = float(_a[2:]) / 100
 STAT_COST = 0.00035
 BROKERAGE_PER_ORDER = 20.0          # Rs per order (set 0 if your Kotak Neo plan has zero intraday brokerage)
 
@@ -193,7 +200,7 @@ def main():
     say(f"Charges paid: Rs {sum(qty_cost(t) for t in taken):,.0f}")
     say(f"FINAL BALANCE: Rs {bal:,.0f}   ({(bal / START - 1) * 100:+.1f}%)   max drawdown {dd:.1f}%")
     say("Monthly P/L  : " + "  ".join(f"{m[2:]}:{v:+,.0f}" for m, v in sorted(months.items())))
-    tag = "_1y" if YEAR_MODE else "_60d"
+    tag = ("_1y" if YEAR_MODE else "_60d") + ("" if (SL, TP) == (0.005, 0.010) else f"_sl{SL * 100:g}_tp{TP * 100:g}")
     with open(f"nse_morning_trades{tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["date", "stock", "side", "chg_watch_pct", "chg_decide_pct", "entry", "exit", "exit_time",
