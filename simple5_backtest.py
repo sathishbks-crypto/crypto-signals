@@ -2,17 +2,18 @@
 """
 SIMPLE 5% - new clean test (old rules not used)
 
-    python3 simple5_backtest.py          (last 1 year)
+    python3 simple5_backtest.py          (last ~13 months, each month separately)
     python3 simple5_backtest.py prev     (the year before)
 
 Uses the 15m data already downloaded by mtf_backtest.py (folders mtf_data / mtf_data_prev).
 
 RULES (user's)
- - Wallet $1000. Leverage 5x only.
- - Stop-loss: -100% of the trade's money (at 5x = price moves 20% against the trade).
+ - Every month starts FRESH with $1000 on the 1st (5:30 AM IST) and is reported separately.
+ - $100 per trade (fixed). Leverage 5x and 10x tested separately.
  - DAILY TARGET: day starts 5:30 AM IST. When wallet value (cash + open trades' profit/loss)
    is +5% over the day's start -> close ALL trades, no new trades until next 5:30 AM IST.
- - No other take-profit. A trade stays open until the stop or the daily target.
+ - Stop-loss / take-profit (chosen by Claude): stop when price moves 3% against the trade,
+   take profit when price moves 6% in favour (1:2). 5x: -$15 / +$30 per trade. 10x: -$30 / +$60.
 
 SETUP (chosen by Claude)
  - Trend: 4h EMA20 above EMA50 and 4h close above EMA50 (LONG) / opposite (SHORT).
@@ -20,7 +21,7 @@ SETUP (chosen by Claude)
  - Trigger (checked every 1h close): 1h RSI was below 35 on the previous 1h candle and is back
    above 35 now, with a green 1h candle (LONG). SHORT: RSI above 65 then back below 65, red candle.
  - Entry at the next 15m candle open. One trade per coin, 24h cooldown per coin.
- - Size: 10% of the current wallet per trade, max 3 trades open at the same time.
+ - Max 3 trades open at the same time.
  - Fees 0.05% per side. Checked on 15m candles (stop counted first).
 """
 import bisect, json, os, sys
@@ -30,13 +31,14 @@ from datetime import datetime, timezone
 import mtf_backtest as mb
 
 START = 1000.0
-LEV = 5
-SIZE_PCT = 10.0
+LEVS = [5, 10]
+TRADE_USD = 100.0
 MAX_OPEN = 3
-SL_ROI = 1.0
+SL_PRICE = 0.03                     # stop-loss: price 3% against the trade
+TP_PRICE = 0.06                     # take-profit: price 6% in favour (1:2)
 DAY_TARGET = 0.05
 FEE = 0.0005
-DAYS = 365
+DAYS = 400                          # ~13 months of data -> each calendar month tested
 M15, H1, H4 = mb.M15, mb.H1, mb.H4
 DAY = 86_400_000
 COOL = DAY
@@ -133,11 +135,11 @@ def last_price(bars, p, t):
     return b[4][i] if i >= 0 else p["e"]
 
 
-def run(bars, signals, start, end):
+def run(bars, signals, start, end, lev):
     cash, pos = START, []
     day_start, day_done = START, False
     eq, peak, dd = START, START, 0.0
-    st = {"trades": 0, "SL": 0, "DAY": 0, "OPEN": 0, "days": 0, "days_hit": 0, "worst_day": 0.0}
+    st = {"trades": 0, "SL": 0, "TP": 0, "DAY": 0, "OPEN": 0, "days": 0, "days_hit": 0, "worst_day": 0.0}
     month_end, month_start = {}, {}
 
     def upnl(p, px):
@@ -165,13 +167,13 @@ def run(bars, signals, start, end):
                 b = bar(bars, s, t)
                 if not b:
                     continue
-                amt = eq * SIZE_PCT / 100
-                if amt < 1 or cash < amt * (1 + LEV * FEE):
+                amt = TRADE_USD
+                if cash < amt * (1 + lev * FEE):
                     continue
                 e = b[0]
-                cash -= amt + amt * LEV * FEE
-                pos.append({"s": s, "side": side, "e": e, "qty": amt * LEV / e, "m": amt,
-                            "sl": e * (1 - side * SL_ROI / LEV)})
+                cash -= amt + amt * lev * FEE
+                pos.append({"s": s, "side": side, "e": e, "qty": amt * lev / e, "m": amt,
+                            "sl": e * (1 - side * SL_PRICE), "tp": e * (1 + side * TP_PRICE)})
                 st["trades"] += 1
         # stops
         keep = []
@@ -183,6 +185,10 @@ def run(bars, signals, start, end):
                 if hit:
                     gap = (o < p["sl"]) if p["side"] == 1 else (o > p["sl"])
                     close(p, o if gap else p["sl"], "SL")
+                    continue
+                if (h >= p["tp"]) if p["side"] == 1 else (l <= p["tp"]):
+                    gap = (o > p["tp"]) if p["side"] == 1 else (o < p["tp"])
+                    close(p, o if gap else p["tp"], "TP")
                     continue
             keep.append(p)
         pos = keep
@@ -204,25 +210,51 @@ def run(bars, signals, start, end):
     return cash, st, dd, month_start, month_end
 
 
+def month_starts(start, end):
+    out = []
+    d = datetime.fromtimestamp(start / 1000, timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    while True:
+        ms = int(d.timestamp() * 1000)
+        if ms >= end:
+            break
+        if ms >= start:
+            out.append(ms)
+        d = d.replace(year=d.year + 1, month=1) if d.month == 12 else d.replace(month=d.month + 1)
+    return out
+
+
 def main():
     bars, signals, start, end = load()
-    n_sig = sum(len(v) for v in signals.values())
-    cash, st, dd, ms, me = run(bars, signals, start, end)
+    first_ok = start + 15 * DAY                              # indicators need some history
+    months = [m for m in month_starts(start, end) if m >= first_ok]
     say("")
-    say(f"{'YEAR BEFORE - ' if mb.PREV else ''}SIMPLE 5% TEST  {ist(start)} -> {ist(end)}  | $1000 | 5x | "
-        f"SL -100% | daily +5% close-all | {SIZE_PCT:.0f}% per trade, max {MAX_OPEN} open")
-    say(f"Signals found: {n_sig}   Trades taken: {st['trades']}")
+    say(f"{'YEAR BEFORE - ' if mb.PREV else ''}SIMPLE 5% - MONTH BY MONTH | fresh $1000 on every 1st (5:30 AM IST) | "
+        f"$100 per trade | SL -3% price, TP +6% price | daily wallet +5% -> close all | max {MAX_OPEN} trades open")
+    res = {}
+    for lev in LEVS:
+        for m in months:
+            nxt = month_starts(m + 28 * DAY, m + 40 * DAY)[0]
+            cash, st, dd, _, _ = run(bars, signals, m, min(nxt, end), lev)
+            res[(lev, m)] = (cash, st)
+        print(f"  done {lev}x", flush=True)
     say("")
-    say(f"{'Month':<10}{'Start $':>10}{'End $':>10}{'Profit $':>11}")
-    for m in sorted(me):
-        a, b = ms.get(m, START), me[m]
-        say(f"{m:<10}{a:>10,.0f}{b:>10,.0f}{b - a:>+11,.0f}")
-    say("")
-    say(f"Final wallet:        ${cash:,.0f}   ({(cash / START - 1) * 100:+.0f}%)")
-    say(f"Days +5% reached:    {st['days_hit']} of {st['days']}")
-    say(f"Trades closed by +5% day rule: {st['DAY']}   by stop-loss (-100%): {st['SL']}   open at end: {st['OPEN']}")
-    say(f"Worst single day:    {st['worst_day']:+.0f}%")
-    say(f"Biggest fall from top (drawdown): -{dd:.0f}%")
+    say(f"{'Month':<10}" + "".join(f"{str(l) + 'x end $':>12}{str(l) + 'x profit':>12}{'trades':>8}{'TP':>5}{'SL':>5}" for l in LEVS))
+    tot = {l: 0.0 for l in LEVS}
+    plus = {l: 0 for l in LEVS}
+    for m in months:
+        name = month_of(m) + ("*" if month_starts(m + 28 * DAY, m + 40 * DAY)[0] > end else "")
+        row = f"{name:<10}"
+        for l in LEVS:
+            cash, st = res[(l, m)]
+            row += f"{cash:>12,.0f}{cash - START:>+12,.0f}{st['trades']:>8}{st['TP']:>5}{st['SL']:>5}"
+            tot[l] += cash - START
+            plus[l] += cash > START
+        say(row)
+    say("-" * (10 + 42 * len(LEVS)))
+    for l in LEVS:
+        worst = min(res[(l, m)][0] - START for m in months)
+        say(f"{l}x:  total profit ${tot[l]:+,.0f}   months in profit {plus[l]}/{len(months)}   worst month ${worst:+,.0f}")
+    say("* = month not finished yet (data ends there). TP = closed at take-profit (+6% price), SL = closed at stop-loss (-3% price).")
     tag = "_prev" if mb.PREV else ""
     with open(f"simple5_result{tag}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
