@@ -5,6 +5,11 @@ FINAL TEST - multi-timeframe signals + DAILY +5% CLOSE-ALL rule
 
     python3 daily5_backtest.py          (last 30 days)
     python3 daily5_backtest.py year     (last 1 year)
+    add  pct   -> trade size = 5% / 10% / 15% / 20% of the CURRENT wallet (grows and shrinks with it)
+               ($50/$100/$150/$200 are 5/10/15/20% of $1000)
+    add  prev  -> the year before (data from mtf_backtest.py prev)
+    add  night     -> every day just before 5:30 AM IST close ALL open trades (no trade goes to the next day)
+    add  nightloss -> every day just before 5:30 AM IST close only the trades that are in LOSS
 
 Uses the 15m data already downloaded by mtf_backtest.py (folder mtf_data).
 
@@ -30,6 +35,8 @@ LEVS = [5, 10, 20]
 DAY_TARGET = 0.05
 FEE = 0.0005
 YEAR = "year" in sys.argv[1:]
+PCT = "pct" in sys.argv[1:]
+NIGHT = "nightloss" if "nightloss" in sys.argv[1:] else ("night" if "night" in sys.argv[1:] else "")
 DAYS = 365 if YEAR else 30
 M15, DAY = mb.M15, 86_400_000
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -91,7 +98,7 @@ def simulate(bars, signals, start, end, size, lev):
     cash, pos = START, []
     day_start, day_done = START, False
     peak, dd = START, 0.0
-    stats = {"trades": 0, "SL": 0, "TP2": 0, "BE": 0, "DAY": 0, "OPEN": 0, "days_hit": 0, "days": 0}
+    stats = {"trades": 0, "SL": 0, "TP2": 0, "BE": 0, "DAY": 0, "NIGHT": 0, "OPEN": 0, "days_hit": 0, "days": 0}
     month = {}
 
     def close(p, px, why):
@@ -110,17 +117,18 @@ def simulate(bars, signals, start, end, size, lev):
         # new trades at this candle's open
         if not day_done:
             for s, side in signals.get(t, []):
-                if any(p["s"] == s for p in pos) or cash < size:
+                amt = max(0.0, last_eq) * size / 100 if PCT else size
+                if any(p["s"] == s for p in pos) or cash < amt or amt < 1:
                     continue
                 b = bar(bars, s, t)
                 if not b:
                     continue
                 e = b[0]
-                qty = size * lev / e
-                cash -= size + size * lev * FEE
-                pos.append({"s": s, "side": side, "e": e, "qty": qty, "m": float(size), "half": False,
+                qty = amt * lev / e
+                cash -= amt + amt * lev * FEE
+                pos.append({"s": s, "side": side, "e": e, "qty": qty, "m": float(amt), "half": False,
                             "sl": e * (1 - side / lev), "tp1": e * (1 + side / lev),
-                            "tp2": e * (1 + side * 2 / lev), "pnl": -size * lev * FEE})
+                            "tp2": e * (1 + side * 2 / lev), "pnl": -amt * lev * FEE})
                 stats["trades"] += 1
         # manage open trades
         eq = cash
@@ -160,6 +168,19 @@ def simulate(bars, signals, start, end, size, lev):
             eq = cash
             day_done = True
             stats["days_hit"] += 1
+        # night close: last 15m candle before 5:30 AM IST
+        if NIGHT and (t + M15) % DAY == 0 and pos:
+            keep = []
+            for p in pos:
+                b = bar(bars, p["s"], t)
+                px = b[3] if b else p["e"]
+                if NIGHT == "night" or p["side"] * (px - p["e"]) < 0:
+                    close(p, px, "NIGHT")
+                else:
+                    keep.append(p)
+            pos = keep
+            eq = cash + sum(p["m"] + p["side"] * p["qty"] *
+                            ((bar(bars, p["s"], t) or (0, 0, 0, p["e"]))[3] - p["e"]) for p in pos)
         last_eq = eq
         peak = max(peak, eq)
         dd = max(dd, (peak - eq) / peak * 100)
@@ -171,24 +192,29 @@ def simulate(bars, signals, start, end, size, lev):
     return cash, stats, dd, month
 
 
+def lab(size):
+    return f"{size}%" if PCT else f"${size}"
+
+
 def main():
     bars, signals, start, end = load()
     n_sig = sum(len(v) for v in signals.values())
     say("")
-    say(f"FINAL TEST {ist(start)} -> {ist(end)} ({DAYS} days) | $1000 | MTF signals ({n_sig} signals) | "
+    say(f"{'YEAR BEFORE - ' if mb.PREV else ''}{'SIZE = % OF WALLET - ' if PCT else ''}"
+        f"{'NIGHT CLOSE ALL - ' if NIGHT == 'night' else ('NIGHT CLOSE LOSSES - ' if NIGHT else '')}FINAL TEST {ist(start)} -> {ist(end)} ({DAYS} days) | $1000 | MTF signals ({n_sig} signals) | "
         f"SL -100%, +100% half, +200% rest | DAILY +5% -> close all, stop for the day")
     rows = []
-    for size in SIZES:
+    for size in ([5, 10, 15, 20] if PCT else SIZES):
         for lev in LEVS:
             cash, st, dd, month = simulate(bars, signals, start, end, size, lev)
             rows.append((size, lev, cash, st, dd, month))
-            print(f"  done ${size} {lev}x", flush=True)
+            print(f"  done {lab(size)} {lev}x", flush=True)
     say("")
     say(f"{'size':>5} {'lev':>4} {'trades':>7} {'SL':>5} {'win':>5} {'BE':>4} {'day-close':>9} "
-        f"{'+5% days':>9} {'final $':>10} {'return':>8} {'max DD':>7}")
+        f"{'night':>6} {'+5% days':>9} {'final $':>10} {'return':>8} {'max DD':>7}")
     for size, lev, cash, st, dd, month in rows:
-        say(f"{'$' + str(size):>5} {str(lev) + 'x':>4} {st['trades']:>7} {st['SL']:>5} {st['TP2']:>5} "
-            f"{st['BE']:>4} {st['DAY']:>9} {str(st['days_hit']) + '/' + str(st['days']):>9} "
+        say(f"{lab(size):>5} {str(lev) + 'x':>4} {st['trades']:>7} {st['SL']:>5} {st['TP2']:>5} "
+            f"{st['BE']:>4} {st['DAY']:>9} {st['NIGHT']:>6} {str(st['days_hit']) + '/' + str(st['days']):>9} "
             f"{cash:>10,.2f} {(cash / START - 1) * 100:>+7.1f}% {dd:>6.1f}%")
     if YEAR:
         say("")
@@ -196,10 +222,11 @@ def main():
         months = sorted(rows[0][5])
         say(f"{'':>10}" + "".join(f"{m[2:]:>8}" for m in months))
         for size, lev, cash, st, dd, month in rows:
-            say(f"{'$' + str(size) + ' ' + str(lev) + 'x':>10}" + "".join(f"{month[m]:>8,.0f}" for m in months))
+            say(f"{lab(size) + ' ' + str(lev) + 'x':>10}" + "".join(f"{month[m]:>8,.0f}" for m in months))
     say("")
-    say("win = closed at +200% | BE = half at +100% then rest at entry | day-close = closed by the +5% day rule")
-    tag = "_1y" if YEAR else "_30d"
+    say("win = closed at +200% | BE = half at +100% then rest at entry | day-close = closed by the +5% day rule"
+        " | night = closed before 5:30 AM IST")
+    tag = ("_1y" if YEAR else "_30d") + ("_prev" if mb.PREV else "") + ("_pct" if PCT else "") + (f"_{NIGHT}" if NIGHT else "")
     with open(f"daily5_result{tag}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
     say(f"Saved: daily5_result{tag}.txt")
