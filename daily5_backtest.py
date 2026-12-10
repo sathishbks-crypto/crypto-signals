@@ -8,6 +8,8 @@ FINAL TEST - multi-timeframe signals + DAILY +5% CLOSE-ALL rule
     add  pct   -> trade size = 5% / 10% / 15% / 20% of the CURRENT wallet (grows and shrinks with it)
                ($50/$100/$150/$200 are 5/10/15/20% of $1000)
     add  prev  -> the year before (data from mtf_backtest.py prev)
+    add  monthly   -> start FRESH with $1000 on the 1st of every month (5:30 AM IST), each month
+                      reported separately (last 12 months)
     add  full      -> take profit: close the whole trade at +100% (no half-close, no ladder)
     add  sl50      -> stop-loss at -50% of the trade's money (default -100%)
     add  night     -> every day just before 5:30 AM IST close ALL open trades (no trade goes to the next day)
@@ -44,7 +46,8 @@ for _a in sys.argv[1:]:
         SL_ROI = int(_a[2:]) / 100
 FULL_TP = "full" in sys.argv[1:]      # full -> close the WHOLE trade at +100% (no half / ladder)
 NIGHT = "nightloss" if "nightloss" in sys.argv[1:] else ("night" if "night" in sys.argv[1:] else "")
-DAYS = 365 if YEAR else 30
+MONTHLY = "monthly" in sys.argv[1:]   # fresh $1000 on the 1st of every month, each month separate
+DAYS = 400 if MONTHLY else (365 if YEAR else 30)
 M15, DAY = mb.M15, 86_400_000
 IST = timezone(timedelta(hours=5, minutes=30))
 OUT = []
@@ -206,8 +209,59 @@ def lab(size):
     return f"{size}%" if PCT else f"${size}"
 
 
+def month_starts(start, end):
+    """1st of each month at 00:00 UTC (= 5:30 AM IST) between start and end."""
+    d = datetime.fromtimestamp(start / 1000, timezone.utc)
+    d = datetime(d.year, d.month, 1, tzinfo=timezone.utc)
+    out = []
+    while True:
+        ms = int(d.timestamp() * 1000)
+        if ms >= end:
+            break
+        out.append(ms)
+        d = datetime(d.year + (d.month == 12), d.month % 12 + 1, 1, tzinfo=timezone.utc)
+    return out
+
+
+def monthly_report(bars, signals, start, end):
+    first_ok = start + 35 * DAY                      # indicators need ~35 days of history
+    ms_list = [m for m in month_starts(start, end) if m >= first_ok - 31 * DAY][-13:]
+    say("")
+    say(f"{'YEAR BEFORE - ' if mb.PREV else ''}MONTH BY MONTH - fresh $1000 every 1st (5:30 AM IST) | "
+        f"{'size % of wallet' if PCT else 'fixed $ size'} | SL -{int(SL_ROI * 100)}% | "
+        f"{'+100% close all' if FULL_TP else '+100% half, +200% rest'} | daily +5% close-all"
+        f"{' | ' + NIGHT if NIGHT else ''}")
+    names = []
+    for m in ms_list:
+        nxt = month_starts(m + 32 * DAY, m + 33 * DAY)[0]
+        mark = "*" if nxt > end else ("~" if m < first_ok else "")
+        names.append((m, min(nxt, end), datetime.fromtimestamp(m / 1000, IST).strftime("%y-%m") + mark))
+    say("Return % for each month (each month starts again from $1000):")
+    say(f"{'':>10}" + "".join(f"{n:>8}" for _, _, n in names) + f"{'plus':>6}{'avg':>8}{'worst':>8}")
+    for size in ([5, 10, 15, 20] if PCT else SIZES):
+        for lev in LEVS:
+            rets = []
+            for m, me, n in names:
+                cash, st, dd, _ = simulate(bars, signals, m, me, size, lev)
+                rets.append((cash / START - 1) * 100)
+            say(f"{lab(size) + ' ' + str(lev) + 'x':>10}" + "".join(f"{r:>+8.0f}" for r in rets)
+                + f"{sum(r > 0 for r in rets):>4}/{len(rets):<2}{sum(rets) / len(rets):>+7.0f}%{min(rets):>+7.0f}%")
+            print(f"  done {lab(size)} {lev}x", flush=True)
+    say("* = month not complete (data ends there). ~ = first days of the month had no signals yet "
+        "(indicators warming up). plus = months in profit.")
+
+
 def main():
     bars, signals, start, end = load()
+    if MONTHLY:
+        monthly_report(bars, signals, start, end)
+        tag = "_monthly" + ("_prev" if mb.PREV else "") + ("_pct" if PCT else "") + \
+              (f"_{NIGHT}" if NIGHT else "") + (f"_sl{int(SL_ROI * 100)}" if SL_ROI != 1.0 else "") + \
+              ("_full" if FULL_TP else "")
+        with open(f"daily5_result{tag}.txt", "w") as f:
+            f.write("\n".join(OUT) + "\n")
+        say(f"Saved: daily5_result{tag}.txt")
+        return
     n_sig = sum(len(v) for v in signals.values())
     say("")
     say(f"{'YEAR BEFORE - ' if mb.PREV else ''}{'SIZE = % OF WALLET - ' if PCT else ''}"
