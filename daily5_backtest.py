@@ -114,6 +114,7 @@ def simulate(bars, signals, start, end, size, lev):
     def close(p, px, why):
         nonlocal cash
         pnl = p["side"] * p["qty"] * (px - p["e"]) - p["qty"] * px * FEE
+        pnl = max(pnl, -p["m"])                               # liquidation: never lose more than margin
         cash += p["m"] + pnl
         p["pnl"] += pnl
         stats[why] += 1
@@ -171,7 +172,7 @@ def simulate(bars, signals, start, end, size, lev):
                 close(p, p["tp2"], "TP2")
                 continue
             still.append(p)
-            eq += p["m"] + sd * p["qty"] * (c - p["e"])
+            eq += p["m"] + max(-p["m"], sd * p["qty"] * (c - p["e"]))
         pos = still
         # daily +5% target -> close everything at this candle's close
         if not day_done and eq >= day_start * (1 + DAY_TARGET):
@@ -192,8 +193,8 @@ def simulate(bars, signals, start, end, size, lev):
                 else:
                     keep.append(p)
             pos = keep
-            eq = cash + sum(p["m"] + p["side"] * p["qty"] *
-                            ((bar(bars, p["s"], t) or (0, 0, 0, p["e"]))[3] - p["e"]) for p in pos)
+            eq = cash + sum(p["m"] + max(-p["m"], p["side"] * p["qty"] *
+                            ((bar(bars, p["s"], t) or (0, 0, 0, p["e"]))[3] - p["e"])) for p in pos)
         last_eq = eq
         peak = max(peak, eq)
         dd = max(dd, (peak - eq) / peak * 100)
