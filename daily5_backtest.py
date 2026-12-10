@@ -28,7 +28,7 @@ RULES
    are taken until 5:30 AM IST next day.
  - Fees 0.05% per side. Checked on 15-minute candles (stop counted first if both touched).
 """
-import json, os, sys, time
+import bisect, json, os, sys, time
 from array import array
 from datetime import datetime, timezone, timedelta
 import mtf_backtest as mb
@@ -200,9 +200,10 @@ def simulate(bars, signals, start, end, size, lev):
         dd = max(dd, (peak - eq) / peak * 100)
         month[ist(t)[:7]] = eq
         t += M15
-    for p in pos:
-        b = bars[p["s"]]
-        close(p, b[5][-1], "OPEN")
+    for p in pos:                                             # still open at the end -> close at the
+        b = bars[p["s"]]                                      # last price BEFORE 'end' (not later data)
+        i = bisect.bisect_left(b[1], end) - 1
+        close(p, b[5][i] if i >= 0 else p["e"], "OPEN")
     return cash, stats, dd, month
 
 
