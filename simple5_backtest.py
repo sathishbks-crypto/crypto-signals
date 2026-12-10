@@ -12,8 +12,8 @@ RULES (user's)
  - $100 per trade (fixed). Leverage 5x and 10x tested separately.
  - DAILY TARGET: day starts 5:30 AM IST. When wallet value (cash + open trades' profit/loss)
    is +5% over the day's start -> close ALL trades, no new trades until next 5:30 AM IST.
- - Stop-loss / take-profit (chosen by Claude): stop when price moves 3% against the trade,
-   take profit when price moves 6% in favour (1:2). 5x: -$15 / +$30 per trade. 10x: -$30 / +$60.
+ - Take-profit +100% of the trade money (+$100), stop-loss -200% (-$200, cross margin).
+   5x: price +20% / -40%.  10x: price +10% / -20%.
 
 SETUP (chosen by Claude)
  - Trend: 4h EMA20 above EMA50 and 4h close above EMA50 (LONG) / opposite (SHORT).
@@ -34,8 +34,9 @@ START = 1000.0
 LEVS = [5, 10]
 TRADE_USD = 100.0
 MAX_OPEN = 3
-SL_PRICE = 0.03                     # stop-loss: price 3% against the trade
-TP_PRICE = 0.06                     # take-profit: price 6% in favour (1:2)
+TP_ROI = 1.0                        # take-profit: +100% of the trade money (5x: price +20%, 10x: +10%)
+SL_ROI = 2.0                        # stop-loss: -200% of the trade money (5x: price -40%, 10x: -20%)
+                                    # (needs CROSS margin - wallet covers loss beyond the $100)
 DAY_TARGET = 0.05
 FEE = 0.0005
 DAYS = 400                          # ~13 months of data -> each calendar month tested
@@ -143,11 +144,11 @@ def run(bars, signals, start, end, lev):
     month_end, month_start = {}, {}
 
     def upnl(p, px):
-        return max(-p["m"], p["side"] * p["qty"] * (px - p["e"]))
+        return max(-p["m"] * SL_ROI, p["side"] * p["qty"] * (px - p["e"]))
 
     def close(p, px, why):
         nonlocal cash
-        pnl = max(-p["m"], p["side"] * p["qty"] * (px - p["e"]) - p["qty"] * px * FEE)
+        pnl = max(-p["m"] * SL_ROI, p["side"] * p["qty"] * (px - p["e"]) - p["qty"] * px * FEE)
         cash += p["m"] + pnl
         st[why] += 1
 
@@ -173,7 +174,7 @@ def run(bars, signals, start, end, lev):
                 e = b[0]
                 cash -= amt + amt * lev * FEE
                 pos.append({"s": s, "side": side, "e": e, "qty": amt * lev / e, "m": amt,
-                            "sl": e * (1 - side * SL_PRICE), "tp": e * (1 + side * TP_PRICE)})
+                            "sl": e * (1 - side * SL_ROI / lev), "tp": e * (1 + side * TP_ROI / lev)})
                 st["trades"] += 1
         # stops
         keep = []
@@ -229,7 +230,7 @@ def main():
     months = [m for m in month_starts(start, end) if m >= first_ok]
     say("")
     say(f"{'YEAR BEFORE - ' if mb.PREV else ''}SIMPLE 5% - MONTH BY MONTH | fresh $1000 on every 1st (5:30 AM IST) | "
-        f"$100 per trade | SL -3% price, TP +6% price | daily wallet +5% -> close all | max {MAX_OPEN} trades open")
+        f"$100 per trade | TP +100% | SL -200% (cross margin) | daily wallet +5% -> close all | max {MAX_OPEN} trades open")
     res = {}
     for lev in LEVS:
         for m in months:
@@ -254,7 +255,7 @@ def main():
     for l in LEVS:
         worst = min(res[(l, m)][0] - START for m in months)
         say(f"{l}x:  total profit ${tot[l]:+,.0f}   months in profit {plus[l]}/{len(months)}   worst month ${worst:+,.0f}")
-    say("* = month not finished yet (data ends there). TP = closed at take-profit (+6% price), SL = closed at stop-loss (-3% price).")
+    say("* = month not finished yet (data ends there). TP = closed at +100% ($+100), SL = closed at -200% ($-200).")
     tag = "_prev" if mb.PREV else ""
     with open(f"simple5_result{tag}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
