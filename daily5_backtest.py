@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""
+FINAL TEST - multi-timeframe signals + DAILY +5% CLOSE-ALL rule
+12 combinations: trade size $50 / $100 / $150 / $200  x  leverage 5x / 10x / 20x
+
+    python3 daily5_backtest.py          (last 30 days)
+    python3 daily5_backtest.py year     (last 1 year)
+
+Uses the 15m data already downloaded by mtf_backtest.py (folder mtf_data).
+
+RULES
+ - Wallet $1000. Signals: same 4h trend + 1h pullback + 15m trigger as mtf_backtest.py
+   (top 100 coins, LONG and SHORT, BTC filter, 24h cooldown per coin).
+ - Every signal is taken if there is free balance (no limit on number of trades).
+   One trade per coin at a time.
+ - Per trade: stop -100% of margin, at +100% close half and move stop to entry, at +200% close the rest.
+ - DAILY TARGET: the day starts at 5:30 AM IST. When wallet value (cash + open trades' profit/loss)
+   reaches +5% over the day's starting value, ALL trades are closed at market and no new trades
+   are taken until 5:30 AM IST next day.
+ - Fees 0.05% per side. Checked on 15-minute candles (stop counted first if both touched).
+"""
+import json, os, sys, time
+from array import array
+from datetime import datetime, timezone, timedelta
+import mtf_backtest as mb
+
+START = 1000.0
+SIZES = [50, 100, 150, 200]
+LEVS = [5, 10, 20]
+DAY_TARGET = 0.05
+FEE = 0.0005
+YEAR = "year" in sys.argv[1:]
+DAYS = 365 if YEAR else 30
+M15, DAY = mb.M15, 86_400_000
+IST = timezone(timedelta(hours=5, minutes=30))
+OUT = []
+
+
+def say(s=""):
+    print(s, flush=True)
+    OUT.append(s)
+
+
+def ist(ms):
+    return datetime.fromtimestamp(ms / 1000, IST).strftime("%Y-%m-%d")
+
+
+def load():
+    if not os.path.isdir(mb.CACHE) or not os.listdir(mb.CACHE):
+        print("No data. Run  python3 mtf_backtest.py  first.")
+        sys.exit()
+    syms = sorted(f[:-5] for f in os.listdir(mb.CACHE) if f.endswith(".json"))
+    with open(os.path.join(mb.CACHE, "BTCUSDT.json")) as f:
+        btc = json.load(f)
+    end = btc[-1][0] + M15
+    start = end - DAYS * DAY
+    start -= start % DAY                                    # start at a 5:30 IST day boundary
+    btc4 = mb.frame(mb.aggregate(btc, mb.H4))
+    bars, signals = {}, {}
+    print(f"Finding signals in {len(syms)} coins ({DAYS} days) ...", flush=True)
+    for n, s in enumerate(syms, 1):
+        with open(os.path.join(mb.CACHE, s + ".json")) as f:
+            c = json.load(f)
+        if len(c) < 5000:
+            continue
+        for ei, side in mb.find_signals(c, btc4 if s != "BTCUSDT" else None, start):
+            if c[ei][0] >= start:
+                signals.setdefault(c[ei][0], []).append((s, side))
+        k = next((i for i, x in enumerate(c) if x[0] >= start), len(c))
+        rows = c[k:]
+        if rows:
+            bars[s] = (rows[0][0], array("d", [x[0] for x in rows]), array("d", [x[1] for x in rows]),
+                       array("d", [x[2] for x in rows]), array("d", [x[3] for x in rows]),
+                       array("d", [x[4] for x in rows]))
+        if n % 20 == 0:
+            print(f"  {n}/{len(syms)} coins", flush=True)
+    return bars, signals, start, end
+
+
+def bar(bars, s, t):
+    b = bars.get(s)
+    if not b:
+        return None
+    i = int((t - b[0]) // M15)
+    if 0 <= i < len(b[1]) and b[1][i] == t:
+        return b[2][i], b[3][i], b[4][i], b[5][i]
+    return None
+
+
+def simulate(bars, signals, start, end, size, lev):
+    cash, pos = START, []
+    day_start, day_done = START, False
+    peak, dd = START, 0.0
+    stats = {"trades": 0, "SL": 0, "TP2": 0, "BE": 0, "DAY": 0, "OPEN": 0, "days_hit": 0, "days": 0}
+    month = {}
+
+    def close(p, px, why):
+        nonlocal cash
+        pnl = p["side"] * p["qty"] * (px - p["e"]) - p["qty"] * px * FEE
+        cash += p["m"] + pnl
+        p["pnl"] += pnl
+        stats[why] += 1
+
+    t = start
+    last_eq = START
+    while t < end:
+        if t % DAY == 0:                                      # 5:30 AM IST
+            day_start, day_done = last_eq, False
+            stats["days"] += 1
+        # new trades at this candle's open
+        if not day_done:
+            for s, side in signals.get(t, []):
+                if any(p["s"] == s for p in pos) or cash < size:
+                    continue
+                b = bar(bars, s, t)
+                if not b:
+                    continue
+                e = b[0]
+                qty = size * lev / e
+                cash -= size + size * lev * FEE
+                pos.append({"s": s, "side": side, "e": e, "qty": qty, "m": float(size), "half": False,
+                            "sl": e * (1 - side / lev), "tp1": e * (1 + side / lev),
+                            "tp2": e * (1 + side * 2 / lev), "pnl": -size * lev * FEE})
+                stats["trades"] += 1
+        # manage open trades
+        eq = cash
+        still = []
+        for p in pos:
+            b = bar(bars, p["s"], t)
+            if not b:
+                still.append(p)
+                eq += p["m"]
+                continue
+            o, h, l, c = b
+            sd = p["side"]
+            if (l <= p["sl"]) if sd == 1 else (h >= p["sl"]):
+                px = p["sl"] if ((o >= p["sl"]) if sd == 1 else (o <= p["sl"])) else o
+                close(p, px, "BE" if p["half"] else "SL")
+                continue
+            if not p["half"] and ((h >= p["tp1"]) if sd == 1 else (l <= p["tp1"])):
+                hq = p["qty"] / 2
+                part = sd * hq * (p["tp1"] - p["e"]) - hq * p["tp1"] * FEE
+                cash += p["m"] / 2 + part                     # close half at +100%
+                p["pnl"] += part
+                p["qty"] = hq
+                p["m"] /= 2
+                p["half"] = True
+                p["sl"] = p["e"]                              # rest: stop at entry
+            if p["half"] and ((h >= p["tp2"]) if sd == 1 else (l <= p["tp2"])):
+                close(p, p["tp2"], "TP2")
+                continue
+            still.append(p)
+            eq += p["m"] + sd * p["qty"] * (c - p["e"])
+        pos = still
+        # daily +5% target -> close everything at this candle's close
+        if not day_done and eq >= day_start * (1 + DAY_TARGET):
+            for p in pos:
+                close(p, bar(bars, p["s"], t)[3] if bar(bars, p["s"], t) else p["e"], "DAY")
+            pos = []
+            eq = cash
+            day_done = True
+            stats["days_hit"] += 1
+        last_eq = eq
+        peak = max(peak, eq)
+        dd = max(dd, (peak - eq) / peak * 100)
+        month[ist(t)[:7]] = eq
+        t += M15
+    for p in pos:
+        b = bars[p["s"]]
+        close(p, b[5][-1], "OPEN")
+    return cash, stats, dd, month
+
+
+def main():
+    bars, signals, start, end = load()
+    n_sig = sum(len(v) for v in signals.values())
+    say("")
+    say(f"FINAL TEST {ist(start)} -> {ist(end)} ({DAYS} days) | $1000 | MTF signals ({n_sig} signals) | "
+        f"SL -100%, +100% half, +200% rest | DAILY +5% -> close all, stop for the day")
+    rows = []
+    for size in SIZES:
+        for lev in LEVS:
+            cash, st, dd, month = simulate(bars, signals, start, end, size, lev)
+            rows.append((size, lev, cash, st, dd, month))
+            print(f"  done ${size} {lev}x", flush=True)
+    say("")
+    say(f"{'size':>5} {'lev':>4} {'trades':>7} {'SL':>5} {'win':>5} {'BE':>4} {'day-close':>9} "
+        f"{'+5% days':>9} {'final $':>10} {'return':>8} {'max DD':>7}")
+    for size, lev, cash, st, dd, month in rows:
+        say(f"{'$' + str(size):>5} {str(lev) + 'x':>4} {st['trades']:>7} {st['SL']:>5} {st['TP2']:>5} "
+            f"{st['BE']:>4} {st['DAY']:>9} {str(st['days_hit']) + '/' + str(st['days']):>9} "
+            f"{cash:>10,.2f} {(cash / START - 1) * 100:>+7.1f}% {dd:>6.1f}%")
+    if YEAR:
+        say("")
+        say("Month-end wallet ($):")
+        months = sorted(rows[0][5])
+        say(f"{'':>10}" + "".join(f"{m[2:]:>8}" for m in months))
+        for size, lev, cash, st, dd, month in rows:
+            say(f"{'$' + str(size) + ' ' + str(lev) + 'x':>10}" + "".join(f"{month[m]:>8,.0f}" for m in months))
+    say("")
+    say("win = closed at +200% | BE = half at +100% then rest at entry | day-close = closed by the +5% day rule")
+    tag = "_1y" if YEAR else "_30d"
+    with open(f"daily5_result{tag}.txt", "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    say(f"Saved: daily5_result{tag}.txt")
+
+
+if __name__ == "__main__":
+    main()
