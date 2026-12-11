@@ -5,6 +5,7 @@ TRAVEL 5% TEST - BTC, total distance moved from the 5:30 AM IST price
     python3 travel_backtest.py              (BTC, last 365 days, travel 5%, SL 0.5%, TP 1%)
     python3 travel_backtest.py travel=5 sl=0.5 tp=1 days=365
     python3 travel_backtest.py stats        (no trades: how far BTC moved every day, 5:30 -> 5:30)
+    python3 travel_backtest.py daylist      (same, every single date in a month x day grid)
 
 RULES (user's)
  - Every day at 5:30 AM IST (= 00:00 UTC) the first candle's open = P0.
@@ -195,6 +196,8 @@ def stats():
             i1 += 1
         ups, downs, rng, net = day_travel(a, i0, i1)
         rows.append((d, (ups + downs) * STEP * 100, ups * STEP * 100, downs * STEP * 100, rng, net))
+    if "daylist" in sys.argv[1:]:
+        return daylist(rows, start, end)
     tr = sorted(r[1] for r in rows)
     n = len(tr)
     say("")
@@ -236,8 +239,33 @@ def stats():
     say(f"Saved: travel_stats_{DAYS}d.txt")
 
 
+def daylist(rows, start, end):
+    """every date: distance moved %, printed as month rows x day columns (2 blocks: 1-16, 17-31)"""
+    val = {}
+    for r in rows:
+        dt = datetime.fromtimestamp(r[0] / 1000, timezone.utc)
+        val[(dt.strftime("%Y-%m"), dt.day)] = r[1]
+    months = sorted({m for m, _ in val})
+    say("")
+    say(f"BTC - DISTANCE MOVED EACH DATE (% up + % down, 5:30 AM -> next 5:30 AM IST), "
+        f"{datetime.fromtimestamp(start / 1000, timezone.utc):%Y-%m-%d} -> "
+        f"{datetime.fromtimestamp(end / 1000, timezone.utc):%Y-%m-%d}")
+    for lo_, hi_ in ((1, 16), (17, 31)):
+        say("")
+        say(f"{'Month':<8}" + "".join(f"{d:>6}" for d in range(lo_, hi_ + 1)))
+        for m in months:
+            say(f"{m:<8}" + "".join(f"{val[(m, d)]:>6g}" if (m, d) in val else f"{'':>6}"
+                                    for d in range(lo_, hi_ + 1)))
+    with open(f"travel_daylist_{DAYS}d.csv", "w") as f:
+        f.write("Date,Moved %,Up %,Down %,Day end %\n")
+        for r in rows:
+            f.write(f"{datetime.fromtimestamp(r[0] / 1000, timezone.utc):%Y-%m-%d},{r[1]:g},{r[2]:g},{r[3]:g},{r[5]:.2f}\n")
+    say("")
+    say(f"Saved: travel_daylist_{DAYS}d.csv")
+
+
 def main():
-    if "stats" in sys.argv[1:]:
+    if "stats" in sys.argv[1:] or "daylist" in sys.argv[1:]:
         return stats()
     end = int(time.time() * 1000)
     end -= end % DAY
