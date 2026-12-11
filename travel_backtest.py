@@ -4,6 +4,7 @@ TRAVEL 5% TEST - BTC, total distance moved from the 5:30 AM IST price
 
     python3 travel_backtest.py              (BTC, last 365 days, travel 5%, SL 0.5%, TP 1%)
     python3 travel_backtest.py travel=5 sl=0.5 tp=1 days=365
+    python3 travel_backtest.py stats        (no trades: how far BTC moved every day, 5:30 -> 5:30)
 
 RULES (user's)
  - Every day at 5:30 AM IST (= 00:00 UTC) the first candle's open = P0.
@@ -152,7 +153,92 @@ def one_day(a, i0, i1):
     return None
 
 
+def day_travel(a, i0, i1):
+    """whole day: number of level touches up and down, and the day's high / low"""
+    p0 = a[5 * i0 + 1]
+    step = p0 * STEP
+    k, ups, downs = 0, 0, 0
+    prev = p0
+    hi, lo = p0, p0
+    for j in range(i0, i1):
+        o, h, l, c = a[5 * j + 1], a[5 * j + 2], a[5 * j + 3], a[5 * j + 4]
+        hi, lo = max(hi, h), min(lo, l)
+        for px in path(o, h, l, c):
+            if px > prev:
+                while px >= p0 + (k + 1) * step - 1e-12:
+                    k += 1
+                    ups += 1
+            elif px < prev:
+                while px <= p0 + (k - 1) * step + 1e-12:
+                    k -= 1
+                    downs += 1
+            prev = px
+    close = a[5 * (i1 - 1) + 4]
+    return ups, downs, (hi - lo) / p0 * 100, (close - p0) / p0 * 100
+
+
+def stats():
+    end = int(time.time() * 1000)
+    end -= end % DAY
+    start = end - DAYS * DAY
+    print("Loading BTC 1-minute candles ...", flush=True)
+    a = candles("BTCUSDT", start, end)
+    cnt = len(a) // 5
+    idx = {int(a[5 * j]): j for j in range(cnt) if int(a[5 * j]) % DAY == 0}
+    rows = []
+    for d in range(start, end, DAY):
+        i0 = idx.get(d)
+        if i0 is None:
+            continue
+        i1 = i0
+        while i1 < cnt and a[5 * i1] < d + DAY:
+            i1 += 1
+        ups, downs, rng, net = day_travel(a, i0, i1)
+        rows.append((d, (ups + downs) * STEP * 100, ups * STEP * 100, downs * STEP * 100, rng, net))
+    tr = sorted(r[1] for r in rows)
+    n = len(tr)
+    say("")
+    say(f"BTC - HOW FAR PRICE MOVED EACH DAY (5:30 AM -> next 5:30 AM IST) | "
+        f"{datetime.fromtimestamp(start / 1000, timezone.utc):%Y-%m-%d} -> "
+        f"{datetime.fromtimestamp(end / 1000, timezone.utc):%Y-%m-%d} | {n} days")
+    say(f"Distance = all moves up + all moves down added together, counted in {STEP * 100:g}% steps")
+    say("")
+    say(f"Average per day:  {sum(tr) / n:.1f}%")
+    say(f"Middle day:       {tr[n // 2]:.1f}%   (half the days moved less than this)")
+    say(f"Smallest day:     {tr[0]:.1f}%")
+    say(f"Biggest day:      {tr[-1]:.1f}%")
+    say(f"Average day range (high - low): {sum(r[4] for r in rows) / n:.1f}%")
+    say("")
+    say(f"{'Distance moved':<18}{'Days':>6}{'% of days':>11}")
+    edges = [0, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 999]
+    for lo_, hi_ in zip(edges, edges[1:]):
+        c = sum(lo_ <= x < hi_ for x in tr)
+        lab = f"{lo_}% - {hi_}%" if hi_ < 999 else f"{lo_}% or more"
+        say(f"{lab:<18}{c:>6}{c / n * 100:>10.0f}%")
+    say("")
+    for t in (3, 5, 8, 10):
+        c = sum(x >= t for x in tr)
+        say(f"Days that moved {t}% or more: {c} of {n}  ({c / n * 100:.0f}%)")
+    say("")
+    say(f"{'Month':<9}{'Avg moved':>10}{'Biggest':>9}")
+    months = {}
+    for r in rows:
+        months.setdefault(datetime.fromtimestamp(r[0] / 1000, timezone.utc).strftime("%Y-%m"), []).append(r[1])
+    for m, v in sorted(months.items()):
+        say(f"{m:<9}{sum(v) / len(v):>9.1f}%{max(v):>8.1f}%")
+    say("")
+    say("5 biggest days:")
+    for r in sorted(rows, key=lambda r: -r[1])[:5]:
+        say(f"  {datetime.fromtimestamp(r[0] / 1000, timezone.utc):%Y-%m-%d}  moved {r[1]:.1f}%  "
+            f"(up {r[2]:.1f}% + down {r[3]:.1f}%)  day end {r[5]:+.1f}%")
+    with open(f"travel_stats_{DAYS}d.txt", "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    say(f"Saved: travel_stats_{DAYS}d.txt")
+
+
 def main():
+    if "stats" in sys.argv[1:]:
+        return stats()
     end = int(time.time() * 1000)
     end -= end % DAY
     start = end - DAYS * DAY
