@@ -7,6 +7,7 @@
     python3 grid16_backtest.py days=90      (shorter period)
     python3 grid16_backtest.py btc days=30  (only BTC, last 30 days)
     python3 grid16_backtest.py btc days=365 sl=1 tp=1     (stop-loss 1%, take-profit 1%)
+    python3 grid16_backtest.py btc days=365 step=1        (each change = 1% instead of 0.5%)
 
 First run downloads 1-minute candles from Binance futures (about 1-2 minutes per coin,
 saved in folder grid_data, so the next run is fast).
@@ -36,7 +37,7 @@ N_COINS = int(ARGS.get("coins", 20))
 DAYS = int(ARGS.get("days", 365))
 LEV = 5
 TRADE_USD = 100.0
-STEP = 0.005
+STEP = float(ARGS.get("step", 0.5)) / 100   # step=1 -> each change = 1% of the 5:30 AM price
 SL = float(ARGS.get("sl", 0.5)) / 100       # sl=1  -> stop-loss 1%
 TP = float(ARGS.get("tp", 1.0)) / 100       # tp=0.5 -> take-profit 0.5%
 FEE = 0.0005
@@ -205,7 +206,7 @@ def main():
                 x["usd"] += usd
     say("")
     say(f"16 RULES | {'BTC only' if syms == ['BTCUSDT'] else f'top {len(syms)} coins'} | {datetime.fromtimestamp(start / 1000, timezone.utc):%Y-%m-%d} -> "
-        f"{datetime.fromtimestamp(end / 1000, timezone.utc):%Y-%m-%d} ({DAYS} days) | step 0.5% of 5:30 AM price | "
+        f"{datetime.fromtimestamp(end / 1000, timezone.utc):%Y-%m-%d} ({DAYS} days) | step {STEP * 100:g}% of 5:30 AM price | "
         f"SL {SL * 100:g}% TP {TP * 100:g}% | $100 x {LEV}x | fees incl.")
     say(f"Coin-days checked: {coin_days}   4 steps completed: {coin_days - no_pattern}   not completed: {no_pattern}")
     for side, name in ((1, "LONG"), (-1, "SHORT")):
@@ -228,9 +229,9 @@ def main():
     say("")
     say(f"TP = take-profit hit (+{TP * 100:g}%), SL = stop-loss hit (-{SL * 100:g}%), DayEnd = closed at next 5:30 AM.")
     say("Profit $ = total for all trades of that rule ($100 each, 5x). Avg % = average per trade on the $100.")
-    with open(f"grid16_result_{DAYS}d_sl{SL * 100:g}_tp{TP * 100:g}.txt", "w") as f:
+    with open(f"grid16_result_{DAYS}d_step{STEP * 100:g}_sl{SL * 100:g}_tp{TP * 100:g}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
-    with open(f"grid16_result_{DAYS}d_sl{SL * 100:g}_tp{TP * 100:g}.csv", "w") as f:
+    with open(f"grid16_result_{DAYS}d_step{STEP * 100:g}_sl{SL * 100:g}_tp{TP * 100:g}.csv", "w") as f:
         f.write("Rule,Pattern,Side,Trades,TP,SL,DayEnd,Win%,Profit $,Avg %\n")
         for side, name in ((1, "LONG"), (-1, "SHORT")):
             for i, r in enumerate(RULES, 1):
@@ -238,7 +239,7 @@ def main():
                 f.write(f"{i},{' '.join(r)},{name},{x['n']},{x['TP']},{x['SL']},{x['END']},"
                         f"{x['TP'] / x['n'] * 100 if x['n'] else 0:.1f},{x['usd']:.2f},"
                         f"{x['usd'] / x['n'] / TRADE_USD * 100 if x['n'] else 0:.2f}\n")
-    say(f"Saved: grid16_result_{DAYS}d_sl{SL * 100:g}_tp{TP * 100:g}.txt and .csv")
+    say(f"Saved: grid16_result_{DAYS}d_step{STEP * 100:g}_sl{SL * 100:g}_tp{TP * 100:g}.txt and .csv")
 
 
 if __name__ == "__main__":
