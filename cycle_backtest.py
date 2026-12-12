@@ -4,6 +4,7 @@ CYCLE TEST - BTC, trade closes when price has travelled 5% (up + down added), th
 
     python3 cycle_backtest.py                    (11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST)
     python3 cycle_backtest.py travel=5 wait=1    (change the numbers)
+    python3 cycle_backtest.py sweep              (travel 5%, 10%, 15% ... 100% in one table)
 
 RULES (user's)
  Rule 1 (LONG):
@@ -169,12 +170,52 @@ def report(trades, side, name):
     return rows
 
 
+def sweep(a):
+    global TRAVEL
+    size = TRADE_USD * LEV
+    say("")
+    say(f"CYCLE TEST - ALL TRAVEL SIZES | BTC | 11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST | "
+        f"next trade after {WAIT * 100:g}% travel | every movement counted | $100 x {LEV}x | fees incl.")
+    say("")
+    say(f"{'Travel':>6}{'Trades':>7}{'Mins':>7} |{'L win':>6}{'L loss':>7}{'L move%':>9}{'L $':>9} |"
+        f"{'S win':>6}{'S loss':>7}{'S move%':>9}{'S $':>9} |{'Fees $':>8}")
+    rows = []
+    for tr in range(5, 101, 5):
+        TRAVEL = tr / 100
+        trades = run(a, 1)
+        n = len(trades)
+        done = [t for t in trades if not t[6]]
+        mins = sum((t[1] - t[0]) / 60000 for t in done) / len(done) if done else 0
+        out = [tr, n, mins]
+        for side in (1, -1):
+            pcts = [side * (x - e) / e * 100 for _, _, e, x, *_ in trades]
+            usd = [size * p / 100 - size * FEE - size * (1 + side * p / 100) * FEE for p in pcts]
+            out += [sum(u > 0 for u in usd), sum(u < 0 for u in usd), sum(pcts), sum(usd)]
+        fees = sum(size * FEE * (2 + (x - e) / e) for _, _, e, x, *_ in trades)
+        out.append(fees)
+        rows.append(out)
+        say(f"{tr:>5}%{n:>7}{mins:>7.0f} |{out[3]:>6}{out[4]:>7}{out[5]:>+8.1f}%{out[6]:>+9.0f} |"
+            f"{out[7]:>6}{out[8]:>7}{out[9]:>+8.1f}%{out[10]:>+9.0f} |{fees:>8.0f}")
+    say("")
+    say("Travel = close the trade after this much movement (up + down added). Mins = average minutes a trade is open.")
+    say("L = LONG every time, S = SHORT every time. win/loss = trades in profit/loss after fees.")
+    say("move% = all trades' price change added together. $ = total profit after fees ($100 x 5x per trade).")
+    with open(f"cycle_sweep_w{WAIT * 100:g}.csv", "w") as f:
+        f.write("Travel %,Trades,Avg minutes,LONG win,LONG loss,LONG move %,LONG $,"
+                "SHORT win,SHORT loss,SHORT move %,SHORT $,Fees $\n")
+        for r in rows:
+            f.write(",".join(f"{v:.2f}" if isinstance(v, float) else str(v) for v in r) + "\n")
+    say(f"Saved: cycle_sweep_w{WAIT * 100:g}.csv")
+
+
 def main():
     print("Loading BTC 1-minute candles (first time: download takes a few minutes) ...", flush=True)
     a = candles("BTCUSDT", START, END)
     if len(a) < 5:
         print("No data.")
         return
+    if "sweep" in sys.argv[1:]:
+        return sweep(a)
     say("")
     say(f"CYCLE TEST | BTC | 11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST | close after "
         f"{TRAVEL * 100:g}% travel (up + down), next trade after {WAIT * 100:g}% more travel | "
