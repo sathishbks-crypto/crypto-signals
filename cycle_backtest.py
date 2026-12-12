@@ -7,6 +7,10 @@ CYCLE TEST - BTC, trade closes when price has travelled 5% (up + down added), th
     python3 cycle_backtest.py sweep              (travel 5%, 10%, 15% ... 100% in one table)
     python3 cycle_backtest.py sweep alt          (same, but sides take turns:
                                                   Rule A = LONG, SHORT, LONG ...  Rule B = SHORT, LONG, SHORT ...)
+    python3 cycle_backtest.py analyze            (study the trades saved by the 5% run: by hour, weekday,
+                                                  month, every date, best / worst trades)
+    python3 cycle_backtest.py sweep pat=LLSS     (any order: Rule A = LONG, LONG, SHORT, SHORT, repeat;
+                                                  Rule B = the opposite: SHORT, SHORT, LONG, LONG, repeat)
 
 RULES (user's)
  Rule 1 (LONG):
@@ -175,13 +179,18 @@ def report(trades, side, name):
 def sweep(a):
     global TRAVEL
     size = TRADE_USD * LEV
-    alt = "alt" in sys.argv[1:]
+    pat = ARGS.get("pat", "").upper()
+    if "alt" in sys.argv[1:]:
+        pat = "LS"
+    pat = [1 if ch == "L" else -1 for ch in pat if ch in "LS"]
+    alt = bool(pat)
     A, B = ("A", "B") if alt else ("L", "S")
+    name = lambda sgn: ", ".join(("LONG" if sgn * x > 0 else "SHORT") for x in pat) + " ..."
     say("")
     say(f"CYCLE TEST - ALL TRAVEL SIZES | BTC | 11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST | "
         f"next trade after {WAIT * 100:g}% travel | every movement counted | $100 x {LEV}x | fees incl.")
     if alt:
-        say("SIDES TAKE TURNS:  Rule A = LONG, SHORT, LONG, SHORT ...   Rule B = SHORT, LONG, SHORT, LONG ...")
+        say(f"ORDER REPEATS:  Rule A = {name(1)}   Rule B = {name(-1)}")
     say("")
     say(f"{'Travel':>6}{'Trades':>7}{'Mins':>7} |{A + ' win':>6}{A + ' loss':>7}{A + ' move%':>9}{A + ' $':>9} |"
         f"{B + ' win':>6}{B + ' loss':>7}{B + ' move%':>9}{B + ' $':>9} |{'Fees $':>8}")
@@ -194,7 +203,7 @@ def sweep(a):
         mins = sum((t[1] - t[0]) / 60000 for t in done) / len(done) if done else 0
         out = [tr, n, mins]
         for side in (1, -1):
-            pcts = [(side * (-1) ** i if alt else side) * (x - e) / e * 100
+            pcts = [(side * pat[i % len(pat)] if alt else side) * (x - e) / e * 100
                     for i, (_, _, e, x, *_) in enumerate(trades)]
             usd = [size * p / 100 - size * FEE - size * (x / e) * FEE
                    for p, (_, _, e, x, *_) in zip(pcts, trades)]
@@ -206,11 +215,12 @@ def sweep(a):
             f"{out[7]:>6}{out[8]:>7}{out[9]:>+8.1f}%{out[10]:>+9.0f} |{fees:>8.0f}")
     say("")
     say("Travel = close the trade after this much movement (up + down added). Mins = average minutes a trade is open.")
-    say("A = LONG, SHORT, LONG ... (taking turns), B = SHORT, LONG, SHORT ..." if alt else
+    say(f"A = {name(1)}  B = {name(-1)}" if alt else
         "L = LONG every time, S = SHORT every time.")
     say("win/loss = trades in profit/loss after fees.")
     say("move% = all trades' price change added together. $ = total profit after fees ($100 x 5x per trade).")
-    fn = f"cycle_sweep{'_alt' if alt else ''}_w{WAIT * 100:g}.csv"
+    tag = "_" + "".join("L" if x > 0 else "S" for x in pat) if alt else ""
+    fn = f"cycle_sweep{tag}_w{WAIT * 100:g}.csv"
     with open(fn, "w") as f:
         f.write(f"Travel %,Trades,Avg minutes,{A} win,{A} loss,{A} move %,{A} $,"
                 f"{B} win,{B} loss,{B} move %,{B} $,Fees $\n")
@@ -219,7 +229,75 @@ def sweep(a):
     say(f"Saved: {fn}")
 
 
+def analyze():
+    import csv
+    from datetime import timedelta
+    fn = f"cycle_result_t{TRAVEL * 100:g}_w{WAIT * 100:g}_trades.csv"
+    if not os.path.exists(fn):
+        print(f"{fn} not found. Run  python3 cycle_backtest.py  first.")
+        return
+    rows = []
+    for r in csv.DictReader(open(fn)):
+        t_open = datetime.strptime(r["Open (IST)"], "%Y-%m-%d %H:%M")
+        rows.append({"open": t_open, "day": (t_open - timedelta(hours=5, minutes=30)).date(),
+                     "close": r["Close (IST)"], "op": float(r["Open price"]), "cp": float(r["Close price"]),
+                     "lp": float(r["LONG %"]), "l": float(r["LONG $"]), "s": float(r["SHORT $"])})
+    say("")
+    say(f"ANALYSIS OF {len(rows)} TRADES | BTC | travel {TRAVEL * 100:g}% | wait {WAIT * 100:g}% | $100 x 5x | after fees")
+
+    def table(title, key, order, label):
+        say("")
+        say(title)
+        say(f"{label:<10}{'Trades':>7}{'L win':>7}{'L win%':>8}{'LONG $':>9}{'SHORT $':>9}")
+        groups = {}
+        for r in rows:
+            groups.setdefault(key(r), []).append(r)
+        for k in order(groups):
+            g = groups[k]
+            lw = sum(r["l"] > 0 for r in g)
+            say(f"{str(k):<10}{len(g):>7}{lw:>7}{lw / len(g) * 100:>7.0f}%{sum(r['l'] for r in g):>+9.0f}"
+                f"{sum(r['s'] for r in g):>+9.0f}")
+
+    table("1) BY HOUR the trade was opened (IST):", lambda r: f"{r['open'].hour:02d}:00",
+          lambda g: sorted(g), "Hour")
+    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    table("2) BY WEEKDAY (trading day 5:30 AM -> 5:30 AM IST):", lambda r: days[r["day"].weekday()],
+          lambda g: [d for d in days if d in g], "Day")
+    table("3) BY MONTH:", lambda r: r["day"].strftime("%Y-%m"), lambda g: sorted(g), "Month")
+
+    say("")
+    say("4) EVERY DATE - LONG $ that day (SHORT $ is about the opposite minus $1 fees per trade)")
+    val, cnt = {}, {}
+    for r in rows:
+        k = (r["day"].strftime("%Y-%m"), r["day"].day)
+        val[k] = val.get(k, 0) + r["l"]
+        cnt[k] = cnt.get(k, 0) + 1
+    months = sorted({m for m, _ in val})
+    for title, data, fmt in (("LONG $", val, "{:>+6.0f}"), ("Number of trades", cnt, "{:>6d}")):
+        for lo, hi in ((1, 16), (17, 31)):
+            say("")
+            say(f"{title} - days {lo}-{hi}")
+            say(f"{'Month':<8}" + "".join(f"{d:>6}" for d in range(lo, hi + 1)))
+            for m in months:
+                say(f"{m:<8}" + "".join(fmt.format(data[(m, d)]) if (m, d) in data else f"{'':>6}"
+                                        for d in range(lo, hi + 1)))
+    for title, key in (("5) 10 BEST LONG trades", lambda r: -r["l"]), ("6) 10 WORST LONG trades", lambda r: r["l"])):
+        say("")
+        say(title)
+        say(f"{'Open (IST)':<18}{'Close (IST)':<18}{'Open price':>11}{'Close price':>12}{'LONG %':>8}{'LONG $':>8}")
+        for r in sorted(rows, key=key)[:10]:
+            say(f"{r['open']:%Y-%m-%d %H:%M}  {r['close']:<18}{r['op']:>11,.0f}{r['cp']:>12,.0f}"
+                f"{r['lp']:>+7.2f}%{r['l']:>+8.2f}")
+    out = f"cycle_analysis_t{TRAVEL * 100:g}_w{WAIT * 100:g}.txt"
+    with open(out, "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    say("")
+    say(f"Saved: {out}")
+
+
 def main():
+    if "analyze" in sys.argv[1:]:
+        return analyze()
     print("Loading BTC 1-minute candles (first time: download takes a few minutes) ...", flush=True)
     a = candles("BTCUSDT", START, END)
     if len(a) < 5:
