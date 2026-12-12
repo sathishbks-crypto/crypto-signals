@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""
+CYCLE TEST - BTC, trade closes when price has travelled 5% (up + down added), then wait 1%
+
+    python3 cycle_backtest.py                    (11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST)
+    python3 cycle_backtest.py travel=5 wait=1    (change the numbers)
+
+RULES (user's)
+ Rule 1 (LONG):
+  - 11-12-2025 5:30 AM IST: open a LONG trade on BTC at the candle's open price.
+  - From the trade's open price, EVERY movement is added up, however small (no minimum),
+    as % of the trade's open price. Up and down are ADDED: up 2% + down 3% = 5% travelled.
+  - When travel reaches 5% -> close the trade at that price (profit or loss decided there).
+  - Then wait: from the close price, count movement again. When price has travelled 1% more
+    (up, down or mixed) -> open the next LONG at that price.
+  - Repeat until 12-12-2026 5:30 AM IST. A trade still open then is closed at that time's price.
+ Rule 2 (SHORT): exactly the same, but every trade is a SHORT.
+ No separate stop-loss / take-profit. $100 per trade, 5x (trade size $500), fees 0.05% per side.
+ 1-minute candles (green candle: low first then high, red candle: high first then low).
+"""
+import json, os, sys, time, urllib.request, urllib.parse, urllib.error
+from array import array
+from datetime import datetime, timezone
+
+ARGS = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+TRAVEL = float(ARGS.get("travel", 5)) / 100
+WAIT = float(ARGS.get("wait", 1)) / 100
+LEV = 5
+TRADE_USD = 100.0
+FEE = 0.0005
+M1 = 60_000
+BASE = "https://fapi.binance.com"
+CACHE = "grid_data"
+START = int(datetime(2025, 12, 11, tzinfo=timezone.utc).timestamp() * 1000)   # 5:30 AM IST
+END = int(datetime(2026, 12, 12, tzinfo=timezone.utc).timestamp() * 1000)     # 5:30 AM IST
+OUT = []
+
+
+def say(s=""):
+    print(s, flush=True)
+    OUT.append(s)
+
+
+def get(path, params):
+    url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    for a in range(5):
+        try:
+            time.sleep(0.15)
+            with urllib.request.urlopen(url, timeout=30) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 404, 422):
+                raise
+            time.sleep(3 * (a + 1))
+        except Exception:
+            time.sleep(3 * (a + 1))
+    raise RuntimeError("download failed " + url)
+
+
+def candles(sym, start, end):
+    """1m candles as one flat array: t, o, h, l, c, t, o, h, l, c ..."""
+    os.makedirs(CACHE, exist_ok=True)
+    p = os.path.join(CACHE, f"{sym}_{start}_{end}.bin")
+    a = array("d")
+    if os.path.exists(p):
+        with open(p, "rb") as f:
+            a.frombytes(f.read())
+        return a
+    t = start
+    while t < end:
+        try:
+            d = get("/fapi/v1/klines", {"symbol": sym, "interval": "1m", "startTime": t,
+                                        "endTime": end - 1, "limit": 1000})
+        except urllib.error.HTTPError:
+            break
+        if not d:
+            break
+        for k in d:
+            a.extend((k[0], float(k[1]), float(k[2]), float(k[3]), float(k[4])))
+        t = d[-1][0] + M1
+        if len(d) < 1000:
+            break
+        if (len(a) // 5) % 50000 < 1000:
+            print(f"  downloaded up to {datetime.fromtimestamp(t / 1000, timezone.utc):%Y-%m-%d}", flush=True)
+    with open(p + ".tmp", "wb") as f:
+        a.tofile(f)
+    os.replace(p + ".tmp", p)
+    return a
+
+
+def path(o, h, l, c):
+    return (o, l, h, c) if c >= o else (o, h, l, c)
+
+
+def run(a, side):
+    """walk every price point and add up EVERY movement (no minimum size).
+    returns list of trades (t_in, t_out, entry, exit, up %, down %, open_at_end)"""
+    cnt = len(a) // 5
+    trades = []
+    state = "IN"                                   # IN = trade open, WAIT = waiting for 1% travel
+    ref = a[1]                                     # first candle open = first entry
+    up = down = 0.0                                # distance moved up / down (in price units)
+    entry, t_in = ref, a[0]
+    prev = ref
+    for j in range(cnt):
+        t = a[5 * j]
+        for px in path(a[5 * j + 1], a[5 * j + 2], a[5 * j + 3], a[5 * j + 4]):
+            while px != prev:
+                need = (TRAVEL if state == "IN" else WAIT) * ref - (up + down)
+                move = px - prev
+                if abs(move) < need:                      # target not reached on this piece
+                    if move > 0:
+                        up += move
+                    else:
+                        down -= move
+                    prev = px
+                    break
+                level = prev + (need if move > 0 else -need)   # exact price where target is reached
+                if move > 0:
+                    up += need
+                else:
+                    down += need
+                if state == "IN":                          # 5% travelled -> close trade
+                    trades.append((t_in, t, entry, level, up / ref * 100, down / ref * 100, False))
+                    state = "WAIT"
+                else:                                      # 1% travelled -> open next trade
+                    entry, t_in = level, t
+                    state = "IN"
+                ref, up, down, prev = level, 0.0, 0.0, level
+    if state == "IN":
+        last = a[5 * (cnt - 1) + 4]
+        trades.append((t_in, END, entry, last, up / ref * 100, down / ref * 100, True))
+    return trades
+
+
+def report(trades, side, name):
+    size = TRADE_USD * LEV
+    rows = []
+    for t_in, t_out, e, x, ups, downs, still in trades:
+        pct = side * (x - e) / e * 100
+        usd = size * pct / 100 - size * FEE - size * (x / e) * FEE
+        rows.append((t_in, t_out, e, x, pct, usd, ups, downs, still))
+    n = len(rows)
+    win = sum(r[5] > 0 for r in rows)
+    loss = sum(r[5] < 0 for r in rows)
+    tot_pct = sum(r[4] for r in rows)
+    tot_usd = sum(r[5] for r in rows)
+    fees = n * size * FEE * 2
+    say("")
+    say(f"{name}:")
+    say(f"  Trades: {n}   Profit: {win}   Loss: {loss}   ({win / n * 100:.0f}% profit trades)" if n else "  no trades")
+    if not n:
+        return rows
+    say(f"  Total price move caught (all trades added): {tot_pct:+.1f}%")
+    say(f"  Total profit: ${tot_usd:+,.2f}   (fees paid about ${fees:,.0f})   average per trade ${tot_usd / n:+.2f}")
+    say(f"  Best trade: {max(r[4] for r in rows):+.1f}%   Worst trade: {min(r[4] for r in rows):+.1f}%")
+    say("")
+    done = [r for r in rows if not r[8]]
+    mins = sum((r[1] - r[0]) / 60000 for r in done) / len(done) if done else 0
+    say(f"  Average time a trade stays open: {mins:.0f} minutes")
+    say("")
+    say(f"  {'Result (price %)':<20}{'Trades':>8}")
+    edges = [-5.01, -3, -2, -1, -0.5, -0.25, 0, 0.25, 0.5, 1, 2, 3, 5.01]
+    for lo, hi in zip(edges, edges[1:]):
+        c = sum(1 for r in done if lo <= r[4] < hi)
+        say(f"  {max(lo, -5):>+6.2f}% to {min(hi, 5):>+6.2f}%{'':<4}{c:>8}")
+    if rows[-1][8]:
+        say(f"  (last trade was still open on 12-12-2026 5:30 AM -> closed there at {rows[-1][4]:+.2f}%)")
+    return rows
+
+
+def main():
+    print("Loading BTC 1-minute candles (first time: download takes a few minutes) ...", flush=True)
+    a = candles("BTCUSDT", START, END)
+    if len(a) < 5:
+        print("No data.")
+        return
+    say("")
+    say(f"CYCLE TEST | BTC | 11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST | close after "
+        f"{TRAVEL * 100:g}% travel (up + down), next trade after {WAIT * 100:g}% more travel | "
+        f"every movement counted | $100 x {LEV}x | fees incl.")
+    trades = run(a, 1)                              # same close points for LONG and SHORT
+    all_rows = {}
+    for side, name in ((1, "RULE 1 - LONG every time"), (-1, "RULE 2 - SHORT every time")):
+        all_rows[side] = report(trades, side, name)
+    say("")
+    say("Note: LONG and SHORT open and close at exactly the same moments (travel counting does not")
+    say("depend on the direction), so every LONG profit is the SHORT's loss, and both pay fees.")
+    fn = f"cycle_result_t{TRAVEL * 100:g}_w{WAIT * 100:g}"
+    with open(fn + ".txt", "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    with open(fn + "_trades.csv", "w") as f:
+        f.write("No,Open (IST),Close (IST),Open price,Close price,Up %,Down %,"
+                "LONG %,LONG $,SHORT %,SHORT $\n")
+        ist = lambda ms: datetime.fromtimestamp(ms / 1000 + 19800, timezone.utc).strftime("%Y-%m-%d %H:%M")
+        for i, (L, S) in enumerate(zip(all_rows[1], all_rows[-1]), 1):
+            f.write(f"{i},{ist(L[0])},{ist(L[1])},{L[2]:.2f},{L[3]:.2f},{L[6]:.3f},{L[7]:.3f},"
+                    f"{L[4]:.2f},{L[5]:.2f},{S[4]:.2f},{S[5]:.2f}\n")
+    say(f"Saved: {fn}.txt and {fn}_trades.csv")
+
+
+if __name__ == "__main__":
+    main()
