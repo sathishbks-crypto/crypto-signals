@@ -5,6 +5,8 @@ CYCLE TEST - BTC, trade closes when price has travelled 5% (up + down added), th
     python3 cycle_backtest.py                    (11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST)
     python3 cycle_backtest.py travel=5 wait=1    (change the numbers)
     python3 cycle_backtest.py sweep              (travel 5%, 10%, 15% ... 100% in one table)
+    python3 cycle_backtest.py sweep alt          (same, but sides take turns:
+                                                  Rule A = LONG, SHORT, LONG ...  Rule B = SHORT, LONG, SHORT ...)
 
 RULES (user's)
  Rule 1 (LONG):
@@ -173,12 +175,16 @@ def report(trades, side, name):
 def sweep(a):
     global TRAVEL
     size = TRADE_USD * LEV
+    alt = "alt" in sys.argv[1:]
+    A, B = ("A", "B") if alt else ("L", "S")
     say("")
     say(f"CYCLE TEST - ALL TRAVEL SIZES | BTC | 11-12-2025 5:30 AM IST -> 12-12-2026 5:30 AM IST | "
         f"next trade after {WAIT * 100:g}% travel | every movement counted | $100 x {LEV}x | fees incl.")
+    if alt:
+        say("SIDES TAKE TURNS:  Rule A = LONG, SHORT, LONG, SHORT ...   Rule B = SHORT, LONG, SHORT, LONG ...")
     say("")
-    say(f"{'Travel':>6}{'Trades':>7}{'Mins':>7} |{'L win':>6}{'L loss':>7}{'L move%':>9}{'L $':>9} |"
-        f"{'S win':>6}{'S loss':>7}{'S move%':>9}{'S $':>9} |{'Fees $':>8}")
+    say(f"{'Travel':>6}{'Trades':>7}{'Mins':>7} |{A + ' win':>6}{A + ' loss':>7}{A + ' move%':>9}{A + ' $':>9} |"
+        f"{B + ' win':>6}{B + ' loss':>7}{B + ' move%':>9}{B + ' $':>9} |{'Fees $':>8}")
     rows = []
     for tr in range(5, 101, 5):
         TRAVEL = tr / 100
@@ -188,8 +194,10 @@ def sweep(a):
         mins = sum((t[1] - t[0]) / 60000 for t in done) / len(done) if done else 0
         out = [tr, n, mins]
         for side in (1, -1):
-            pcts = [side * (x - e) / e * 100 for _, _, e, x, *_ in trades]
-            usd = [size * p / 100 - size * FEE - size * (1 + side * p / 100) * FEE for p in pcts]
+            pcts = [(side * (-1) ** i if alt else side) * (x - e) / e * 100
+                    for i, (_, _, e, x, *_) in enumerate(trades)]
+            usd = [size * p / 100 - size * FEE - size * (x / e) * FEE
+                   for p, (_, _, e, x, *_) in zip(pcts, trades)]
             out += [sum(u > 0 for u in usd), sum(u < 0 for u in usd), sum(pcts), sum(usd)]
         fees = sum(size * FEE * (2 + (x - e) / e) for _, _, e, x, *_ in trades)
         out.append(fees)
@@ -198,14 +206,17 @@ def sweep(a):
             f"{out[7]:>6}{out[8]:>7}{out[9]:>+8.1f}%{out[10]:>+9.0f} |{fees:>8.0f}")
     say("")
     say("Travel = close the trade after this much movement (up + down added). Mins = average minutes a trade is open.")
-    say("L = LONG every time, S = SHORT every time. win/loss = trades in profit/loss after fees.")
+    say("A = LONG, SHORT, LONG ... (taking turns), B = SHORT, LONG, SHORT ..." if alt else
+        "L = LONG every time, S = SHORT every time.")
+    say("win/loss = trades in profit/loss after fees.")
     say("move% = all trades' price change added together. $ = total profit after fees ($100 x 5x per trade).")
-    with open(f"cycle_sweep_w{WAIT * 100:g}.csv", "w") as f:
-        f.write("Travel %,Trades,Avg minutes,LONG win,LONG loss,LONG move %,LONG $,"
-                "SHORT win,SHORT loss,SHORT move %,SHORT $,Fees $\n")
+    fn = f"cycle_sweep{'_alt' if alt else ''}_w{WAIT * 100:g}.csv"
+    with open(fn, "w") as f:
+        f.write(f"Travel %,Trades,Avg minutes,{A} win,{A} loss,{A} move %,{A} $,"
+                f"{B} win,{B} loss,{B} move %,{B} $,Fees $\n")
         for r in rows:
             f.write(",".join(f"{v:.2f}" if isinstance(v, float) else str(v) for v in r) + "\n")
-    say(f"Saved: cycle_sweep_w{WAIT * 100:g}.csv")
+    say(f"Saved: {fn}")
 
 
 def main():
