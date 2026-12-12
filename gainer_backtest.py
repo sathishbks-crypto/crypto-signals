@@ -26,6 +26,7 @@ RULES (from how the user trades by hand)
  - Fees 0.05% per side. Stop counted first when a candle touches both.
 """
 import json, os, sys
+from array import array
 from datetime import datetime, timezone, timedelta
 
 import mtf_backtest as mb
@@ -49,6 +50,38 @@ def say(s=""):
     OUT.append(s)
 
 
+class Bars:
+    """compact candle store: arrays instead of lists (uses ~10x less memory)"""
+    def __init__(self, c):
+        self.t = array("d", (k[0] for k in c))
+        self.o = array("d", (k[1] for k in c))
+        self.h = array("d", (k[2] for k in c))
+        self.l = array("d", (k[3] for k in c))
+        self.c = array("d", (k[4] for k in c))
+        self.t0 = self.t[0]
+
+    def __len__(self):
+        return len(self.t)
+
+    def find(self, t):
+        i = int((t - self.t0) // M15)
+        if 0 <= i < len(self.t) and self.t[i] == t:
+            return i
+        lo, hi = 0, len(self.t) - 1                        # gap in data -> binary search
+        while lo <= hi:
+            m = (lo + hi) // 2
+            if self.t[m] < t:
+                lo = m + 1
+            elif self.t[m] > t:
+                hi = m - 1
+            else:
+                return m
+        return None
+
+    def bar(self, i):
+        return self.o[i], self.h[i], self.l[i], self.c[i]
+
+
 def load():
     if not os.path.isdir(mb.CACHE) or not os.listdir(mb.CACHE):
         print("No data. Run  python3 mtf_backtest.py" + (" prev" if mb.PREV else "") + "  first.")
@@ -63,9 +96,13 @@ def load():
             continue
         s = f[:-5]
         f1, f4 = mb.frame(mb.aggregate(c, H1)), mb.frame(mb.aggregate(c, H4))
-        coins[s] = {"c": c, "idx": {k[0]: i for i, k in enumerate(c)}, "f1": f1, "f4": f4}
+        for f in (f1, f4):                                   # keep only what is needed (saves memory)
+            f.pop("e50", None); f.pop("e200", None); f.pop("rsi", None)
+            f["c"] = [(k[0], 0, 0, 0, k[4]) for k in f["c"]]
+        coins[s] = {"c": Bars(c), "f1": f1, "f4": f4}
+        del c
     btc = coins["BTCUSDT"]["c"]
-    end = btc[-1][0] + M15
+    end = btc.t[-1] + M15
     start = end - DAYS * 86_400_000
     return coins, start, end
 
@@ -81,23 +118,23 @@ def trend_ok(cd, t_close):
 def find_setups(coins, start, end):
     """returns {time when the order becomes active: [(coin, limit, stop, tp5, tp2r)]}"""
     setups = {}
-    times = [k[0] for k in coins["BTCUSDT"]["c"] if start <= k[0] < end]
+    times = [t for t in coins["BTCUSDT"]["c"].t if start <= t < end]
     for t in times:
         gains = []
         for s, cd in coins.items():
-            i = cd["idx"].get(t)
+            b = cd["c"]
+            i = b.find(t)
             if i is None or i < 97:
                 continue
-            c = cd["c"]
-            g = c[i][4] / c[i - 96][4] - 1
+            g = b.c[i] / b.c[i - 96] - 1
             if g >= MIN_GAIN:
                 gains.append((g, s, i))
         gains.sort(reverse=True)
         for g, s, i in gains[:TOP_N]:
             cd = coins[s]
-            k, p = cd["c"][i], cd["c"][i - 1]
-            o, h, l, c = k[1], k[2], k[3], k[4]
-            if not (c > o and c > p[2]):
+            b = cd["c"]
+            o, h, l, c = b.bar(i)
+            if not (c > o and c > b.h[i - 1]):
                 continue
             if not trend_ok(cd, t + M15):
                 continue
@@ -125,11 +162,11 @@ def simulate(coins, setups, start, end, mode):
         keep = []
         for p in pos:
             cd = coins[p["s"]]
-            i = cd["idx"].get(t)
+            i = cd["c"].find(t)
             if i is None:
                 keep.append(p)
                 continue
-            o, h, l, c = cd["c"][i][1:5]
+            o, h, l, c = cd["c"].bar(i)
             if l <= p["sl"]:
                 close(p, min(o, p["sl"]), t, "SL")
                 continue
@@ -137,7 +174,7 @@ def simulate(coins, setups, start, end, mode):
                 close(p, max(o, p["tp"]), t, "TP")
                 continue
             p["bars"] += 1
-            if mode == "C" and p["bars"] > 1 and c < cd["c"][i - 1][3]:
+            if mode == "C" and p["bars"] > 1 and c < cd["c"].l[i - 1]:
                 close(p, c, t, "TRAIL")
                 continue
             if p["bars"] >= MAX_HOLD:
@@ -149,10 +186,10 @@ def simulate(coins, setups, start, end, mode):
         keep = []
         for q in pending:
             cd = coins[q["s"]]
-            i = cd["idx"].get(t)
+            i = cd["c"].find(t)
             q["age"] += 1
             if i is not None:
-                o, h, l, c = cd["c"][i][1:5]
+                o, h, l, c = cd["c"].bar(i)
                 if l <= q["limit"] and len(pos) < MAX_OPEN and not any(p["s"] == q["s"] for p in pos):
                     e = min(o, q["limit"])
                     p = {"s": q["s"], "e": e, "sl": q["stop"], "t": t, "bars": 0,
@@ -172,8 +209,7 @@ def simulate(coins, setups, start, end, mode):
             pending.append({"s": s, "limit": limit, "stop": stop, "tp5": tp5, "tp2r": tp2r, "age": 0})
         t += M15
     for p in pos:
-        c = coins[p["s"]]["c"]
-        close(p, c[-1][4], end, "END")
+        close(p, coins[p["s"]]["c"].c[-1], end, "END")
     return trades
 
 
