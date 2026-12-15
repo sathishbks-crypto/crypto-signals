@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""
+KPR MILL - INTRADAY +2% / -2% from the day's OPEN (last 1 year)
+
+    python3 kpr_intraday.py
+    python3 kpr_intraday.py sym=TCS        (any other NSE stock)
+
+Rules
+ - Day open = first price of the day (9:15).
+ - Price goes +2% above the open -> LONG.   Price goes -2% below the open -> SHORT.
+   Only 1 trade per day (whichever comes first).
+ - Method A (1:2): stop-loss 0.5%, take-profit 1% (from the entry price).
+ - Method B (1:1): stop-loss 1%,   take-profit 1%.
+ - Intraday: if neither is hit, the trade is closed at the day's last price (3:30).
+ - Money: Rs 10,000 x 5x = Rs 50,000 per trade. Charges ~Rs 40 brokerage + STT + others per trade.
+
+Data: Yahoo 1-hour candles (5-minute data is only available for 60 days).
+Inside one 1-hour candle the order is taken as: green candle open->low->high->close,
+red candle open->high->low->close. If stop-loss and target are both inside the same hour
+it is counted as described by that order.
+"""
+import json, sys, time, urllib.request, urllib.parse
+from datetime import datetime, timezone, timedelta
+
+ARGS = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+SYM = ARGS.get("sym", "KPRMILL").upper()
+TRIG = 0.02
+METHODS = (("A 1:2", 0.005, 0.01), ("B 1:1", 0.01, 0.01))
+MARGIN, LEV = 10_000.0, 5
+SIZE = MARGIN * LEV
+IST = timezone(timedelta(hours=5, minutes=30))
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+OUT = []
+
+
+def say(s=""):
+    print(s, flush=True)
+    OUT.append(s)
+
+
+def fetch(url):
+    err = None
+    for a in range(4):
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read()
+        except Exception as e:
+            err = e
+            time.sleep(2 * (a + 1))
+    raise RuntimeError(f"download failed: {err}")
+
+
+def days():
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(SYM)}.NS"
+           f"?interval=60m&range=1y")
+    d = json.loads(fetch(url))["chart"]["result"][0]
+    q = d["indicators"]["quote"][0]
+    out = {}
+    for i, ts in enumerate(d.get("timestamp") or []):
+        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+        if None in (o, h, l, c) or o <= 0:
+            continue
+        dt = datetime.fromtimestamp(ts, IST)
+        out.setdefault(dt.date(), []).append((o, h, l, c))
+    return out
+
+
+def path(o, h, l, c):
+    return (o, l, h, c) if c >= o else (o, h, l, c)
+
+
+def charges(e, x):
+    buy, sell = SIZE, SIZE * x / e
+    return 40 + sell * 0.00025 + (buy + sell) * 0.0001
+
+
+def one_day(bars, sl, tp):
+    """returns None (no trade) or (side, entry, exit, why)"""
+    op = bars[0][0]
+    up, dn = op * (1 + TRIG), op * (1 - TRIG)
+    pts = []
+    for b in bars:
+        pts.extend(path(*b))
+    side = None
+    prev = pts[0]
+    for px in pts[1:]:
+        lo, hi = min(prev, px), max(prev, px)
+        if side is None:
+            hit_up, hit_dn = lo <= up <= hi or prev >= up, lo <= dn <= hi or prev <= dn
+            if hit_up or hit_dn:
+                if hit_up and hit_dn:          # both inside one move: the nearer one first
+                    first_up = abs(up - prev) <= abs(dn - prev)
+                else:
+                    first_up = hit_up
+                side = 1 if first_up else -1
+                e = up if first_up else dn
+                if (first_up and prev > up) or (not first_up and prev < dn):
+                    e = prev                   # gap past the level: filled at that price
+                stop = e * (1 - side * sl)
+                targ = e * (1 + side * tp)
+                prev = e                       # continue the same move from the entry price
+                lo, hi = min(prev, px), max(prev, px)
+            else:
+                prev = px
+                continue
+        # trade is open: check stop / target along this move
+        hit_s = lo <= stop <= hi
+        hit_t = lo <= targ <= hi
+        if hit_s and hit_t:
+            if abs(stop - prev) <= abs(targ - prev):
+                return side, e, stop, "SL"
+            return side, e, targ, "TP"
+        if hit_s:
+            return side, e, stop, "SL"
+        if hit_t:
+            return side, e, targ, "TP"
+        prev = px
+    if side is None:
+        return None
+    return side, e, pts[-1], "DAY END"
+
+
+def main():
+    data = days()
+    dates = sorted(data)
+    say("")
+    say(f"{SYM} INTRADAY | {dates[0]:%d-%m-%Y} -> {dates[-1]:%d-%m-%Y} ({len(dates)} trading days) | "
+        f"+2% from open -> LONG, -2% -> SHORT | 1 trade per day | Rs {MARGIN:,.0f} x {LEV}x")
+    res = {}
+    for name, sl, tp in METHODS:
+        tr = []
+        for d in dates:
+            r = one_day(data[d], sl, tp)
+            if r:
+                side, e, x, why = r
+                gross = SIZE * side * (x - e) / e
+                tr.append({"d": d, "side": side, "e": e, "x": x, "why": why,
+                           "rs": gross - charges(e, x)})
+        res[name] = tr
+    say("")
+    say(f"{'Method':<8}{'Side':<7}{'Trades':>7}{'TP hit':>8}{'SL hit':>8}{'Day end':>8}{'Win%':>6}"
+        f"{'Profit Rs':>11}")
+    for name, tr in res.items():
+        for sname, sd in (("LONG", 1), ("SHORT", -1), ("BOTH", 0)):
+            t = [x for x in tr if sd == 0 or x["side"] == sd]
+            n = len(t)
+            w = sum(1 for x in t if x["rs"] > 0)
+            say(f"{name:<8}{sname:<7}{n:>7}{sum(x['why'] == 'TP' for x in t):>8}{sum(x['why'] == 'SL' for x in t):>8}"
+                f"{sum(x['why'] == 'DAY END' for x in t):>8}{(w / n * 100 if n else 0):>5.0f}%"
+                f"{sum(x['rs'] for x in t):>+11,.0f}")
+        say("")
+    say("Profit Rs by month (LONG + SHORT together):")
+    months = sorted({x["d"].strftime("%Y-%m") for tr in res.values() for x in tr})
+    say(f"{'Month':<9}" + "".join(f"{k:>12}{'trades':>8}" for k in res))
+    for mo in months:
+        row = ""
+        for name, tr in res.items():
+            t = [x for x in tr if x["d"].strftime("%Y-%m") == mo]
+            row += f"{sum(x['rs'] for x in t):>+12,.0f}{len(t):>8}"
+        say(f"{mo:<9}" + row)
+    say("")
+    say("Charges included (brokerage + STT + others). Day end = closed at the day's last price.")
+    with open(f"{SYM.lower()}_intraday_result.txt", "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    say(f"Saved: {SYM.lower()}_intraday_result.txt")
+
+
+if __name__ == "__main__":
+    main()
