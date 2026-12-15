@@ -124,37 +124,49 @@ def one_day(bars, sl, tp):
 
 
 def check():
-    """same last ~60 days: 5-minute data (accurate) vs 1-hour data (used for the 1-year test)"""
+    """last ~60 days on 5-minute data (accurate): clear LONG / SHORT report + every trade"""
     d5 = days("5m", "60d")
     d60 = days("60m", "1y")
     common = sorted(set(d5) & set(d60))
     say("")
-    say(f"{SYM} CHECK | {common[0]:%d-%m-%Y} -> {common[-1]:%d-%m-%Y} ({len(common)} days) | "
-        f"same rules, 5-minute data vs 1-hour data")
-    say("")
-    say(f"{'Method':<8}{'Data':<8}{'Trades':>7}{'TP hit':>8}{'SL hit':>8}{'Day end':>8}{'Win%':>6}{'Profit Rs':>11}")
+    say(f"{SYM} INTRADAY - 5 MINUTE DATA | {common[0]:%d-%m-%Y} -> {common[-1]:%d-%m-%Y} ({len(common)} days)")
+    say(f"Open +2% -> LONG, open -2% -> SHORT | 1 trade per day | Rs {MARGIN:,.0f} x {LEV}x = Rs {SIZE:,.0f} per trade")
+    say("Profit % = profit on your Rs 10,000 money (after charges).")
+    allres = {}
     for name, sl, tp in METHODS:
-        res = {}
-        for lab, data in (("5 min", d5), ("1 hour", d60)):
-            tr = {}
-            for d in common:
-                r = one_day(data[d], sl, tp)
-                if r:
-                    side, e, x, why = r
-                    tr[d] = (side, why, SIZE * side * (x - e) / e - charges(e, x))
-            res[lab] = tr
-            n = len(tr)
-            w = sum(1 for v in tr.values() if v[2] > 0)
-            say(f"{name:<8}{lab:<8}{n:>7}{sum(v[1] == 'TP' for v in tr.values()):>8}"
-                f"{sum(v[1] == 'SL' for v in tr.values()):>8}{sum(v[1] == 'DAY END' for v in tr.values()):>8}"
-                f"{(w / n * 100 if n else 0):>5.0f}%{sum(v[2] for v in tr.values()):>+11,.0f}")
-        a, b = res["5 min"], res["1 hour"]
-        diff = [d for d in common if (a.get(d) or (0, ""))[:2] != (b.get(d) or (0, ""))[:2]]
-        say(f"        days with a different result: {len(diff)}")
-        for d in diff:
-            f = lambda v: f"{'LONG' if v[0] == 1 else 'SHORT'} {v[1]} {v[2]:+,.0f}" if v else "no trade"
-            say(f"          {d:%d-%m}   5min: {f(a.get(d)):<22} 1hour: {f(b.get(d))}")
+        tr = []
+        for d in common:
+            r = one_day(d5[d], sl, tp)
+            if r:
+                side, e, x, why = r
+                tr.append({"d": d, "side": side, "e": e, "x": x, "why": why,
+                           "rs": SIZE * side * (x - e) / e - charges(e, x)})
+        allres[name] = tr
+    say("")
+    say(f"{'Method':<7}{'Side':<7}{'Trades':>7}{'Win':>5}{'Loss':>6}{'Win%':>6}{'Profit Rs':>11}{'Loss Rs':>10}"
+        f"{'Net Rs':>9}{'Net %':>8}")
+    for name, tr in allres.items():
+        for sname, sd in (("LONG", 1), ("SHORT", -1), ("TOTAL", 0)):
+            t = [x for x in tr if sd == 0 or x["side"] == sd]
+            w = [x["rs"] for x in t if x["rs"] > 0]
+            lo = [x["rs"] for x in t if x["rs"] <= 0]
+            net = sum(w) + sum(lo)
+            say(f"{name:<7}{sname:<7}{len(t):>7}{len(w):>5}{len(lo):>6}{(len(w) / len(t) * 100 if t else 0):>5.0f}%"
+                f"{sum(w):>+11,.0f}{sum(lo):>+10,.0f}{net:>+9,.0f}{net / MARGIN * 100:>+7.1f}%")
         say("")
+    say("Every trade (5-minute data):")
+    say(f"{'Date':<7}{'Side':<6}{'Entry':>8}" + "".join(f"{'  ' + n + ' exit':>14}{'result':>8}{'Rs':>7}" for n in allres))
+    days_ = sorted({x["d"] for tr in allres.values() for x in tr})
+    for d in days_:
+        row = ""
+        first = None
+        for name, tr in allres.items():
+            t = next((x for x in tr if x["d"] == d), None)
+            first = first or t
+            row += f"{t['x']:>14.1f}{t['why']:>8}{t['rs']:>+7,.0f}" if t else f"{'-':>14}{'':>8}{'':>7}"
+        say(f"{d:%d-%m} {'LONG' if first['side'] == 1 else 'SHORT':<6}{first['e']:>8.1f}" + row)
+    say("")
+    say("TP = target hit, SL = stop-loss hit, DAY END = closed at 3:30.")
     with open(f"{SYM.lower()}_check_result.txt", "w") as fh:
         fh.write("\n".join(OUT) + "\n")
     say(f"Saved: {SYM.lower()}_check_result.txt")
