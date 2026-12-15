@@ -7,6 +7,7 @@ KPR MILL - 19 RULES, LONG from the morning open (one day, 1-minute data)
     python3 kpr_rules19.py sym=TCS            (another NSE stock)
     python3 kpr_rules19.py month              (last 30 days, every day + total per rule)
     python3 kpr_rules19.py year               (last 1 year on 1-hour data: worst / guess / best)
+    python3 kpr_rules19.py compare            (1 day + 30 days + 1 year in one table)
 
 Rules (target / stop-loss in RUPEES per share, total always Rs 20):
     Rule 1 : TP Rs 19, SL Rs 1
@@ -278,7 +279,67 @@ def year():
     say(f"Saved: {tag}.txt")
 
 
+def compare():
+    """1 day / 30 days (1-minute data) and 1 year (1-hour data) side by side, one table"""
+    today = datetime.now(IST).date()
+    m1 = minute_bars_30()
+    mdays = [d for d in sorted(m1) if d < today and len(m1[d]) > 300]
+    h1 = hour_days()
+    ydays = [d for d in sorted(h1) if d < today and len(h1[d]) >= 6]
+    last = mdays[-1]
+    say("")
+    say(f"{SYM} - 19 RULES COMPARE | 1 LONG per day at 9:15 open | Rs 50,000 per trade | charges included")
+    say(f"1 DAY = {last:%d-%m-%Y} (1-min) | 30 DAYS = {mdays[0]:%d-%m} -> {last:%d-%m-%Y}, {len(mdays)} days (1-min) | "
+        f"1 YEAR = {ydays[0]:%d-%m-%Y} -> {ydays[-1]:%d-%m-%Y}, {len(ydays)} days (1-hour)")
+    say("")
+    say(f"{'':<14}{'-- 1 DAY --':>14}  {'------ 30 DAYS ------':>22}  {'----------- 1 YEAR -----------':>44}")
+    say(f"{'Rule':<5}{'TP':>4}{'SL':>4}{'Result':>8}{'Net':>7}  {'TP':>4}{'SL':>4}{'DE':>4}{'Net':>9}  "
+        f"{'TP':>5}{'SL':>5}{'DE':>4}{'Unsure':>7}{'GUESS':>9}{'WORST':>9}{'BEST':>9}")
+    tot = [0.0] * 5
+    for n in range(1, 20):
+        tp, sl = 20 - n, n
+        # 1 day
+        b = m1[last]
+        q = int(BUDGET // b[0][1])
+        f = run(b, tp, sl, False)[0]
+        d1 = q * (f[3] - f[1]) - charges(q, f[1], f[3])
+        # 30 days
+        r30 = []
+        for d in mdays:
+            b = m1[d]
+            q = int(BUDGET // b[0][1])
+            x = run(b, tp, sl, False)[0]
+            r30.append((x[4], q * (x[3] - x[1]) - charges(q, x[1], x[3])))
+        n30 = sum(x[1] for x in r30)
+        # 1 year
+        ry = []
+        for d in ydays:
+            b = h1[d]
+            e = b[0][0]
+            q = int(BUDGET // e)
+            w, g, bb, amb = one_day_hours(b, tp, sl)
+            fn = lambda r: q * (r[0] - e) - charges(q, e, r[0])
+            ry.append((g[1], fn(w), fn(g), fn(bb), amb))
+        gy, wy, by = (sum(x[i] for x in ry) for i in (2, 1, 3))
+        for i, v in enumerate((d1, n30, gy, wy, by)):
+            tot[i] += v
+        say(f"{n:<5}{tp:>4}{sl:>4}{f[4][:7]:>8}{d1:>+7,.0f}  "
+            f"{sum(x[0] == 'TP' for x in r30):>4}{sum(x[0] == 'SL' for x in r30):>4}{sum(x[0] == 'DAY END' for x in r30):>4}"
+            f"{n30:>+9,.0f}  {sum(x[0] == 'TP' for x in ry):>5}{sum(x[0] == 'SL' for x in ry):>5}"
+            f"{sum(x[0] == 'DAY END' for x in ry):>4}{sum(x[4] for x in ry):>7}{gy:>+9,.0f}{wy:>+9,.0f}{by:>+9,.0f}")
+    say(f"{'ALL 19':<13}{'':>8}{tot[0]:>+7,.0f}  {'':>12}{tot[1]:>+9,.0f}  {'':>21}{tot[2]:>+9,.0f}{tot[3]:>+9,.0f}{tot[4]:>+9,.0f}")
+    say("")
+    say("Net = Rs after charges. DE = day end. 1 YEAR TP/SL/DE counts are the GUESS case.")
+    say("Unsure = days where TP and SL were both inside the same hour: WORST = SL first, BEST = TP first.")
+    tag = f"{SYM.lower()}_rules19_compare"
+    with open(tag + ".txt", "w") as fh:
+        fh.write("\n".join(OUT) + "\n")
+    say(f"Saved: {tag}.txt")
+
+
 def main():
+    if "compare" in sys.argv[1:]:
+        return compare()
     if "year" in sys.argv[1:]:
         return year()
     if "month" in sys.argv[1:]:
