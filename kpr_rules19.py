@@ -5,6 +5,7 @@ KPR MILL - 19 RULES, LONG from the morning open (one day, 1-minute data)
     python3 kpr_rules19.py                    (yesterday / last full trading day)
     python3 kpr_rules19.py day=14-12-2026     (a chosen day, last 7 days only)
     python3 kpr_rules19.py sym=TCS            (another NSE stock)
+    python3 kpr_rules19.py month              (last 30 days, every day + total per rule)
 
 Rules (target / stop-loss in RUPEES per share, total always Rs 20):
     Rule 1 : TP Rs 19, SL Rs 1
@@ -109,7 +110,83 @@ def run(bars, tp, sl, all_day):
     return trades
 
 
+def minute_bars_30():
+    """1-minute data for the last ~30 days (Yahoo gives 1m only in 7-day pieces, last 30 days)"""
+    now = int(time.time())
+    days = {}
+    for k in range(5):
+        p2 = now - k * 7 * 86400
+        p1 = max(p2 - 7 * 86400, now - 29 * 86400)
+        if p1 >= p2:
+            break
+        url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(SYM)}.NS"
+               f"?interval=1m&period1={p1}&period2={p2}")
+        try:
+            d = json.loads(fetch(url))["chart"]["result"][0]
+        except Exception as e:
+            print(f"  piece {k + 1} failed: {e}", flush=True)
+            continue
+        q = d["indicators"]["quote"][0]
+        for i, ts in enumerate(d.get("timestamp") or []):
+            o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+            if None in (o, h, l, c) or o <= 0:
+                continue
+            dt = datetime.fromtimestamp(ts, IST)
+            days.setdefault(dt.date(), {})[dt] = (dt, o, h, l, c)
+    return {d: [v[t] for t in sorted(v)] for d, v in days.items()}
+
+
+def month():
+    days = minute_bars_30()
+    today = datetime.now(IST).date()
+    dates = [d for d in sorted(days) if d < today and len(days[d]) > 300]   # full trading days only
+    if not dates:
+        print("No 1-minute data found.")
+        return
+    say("")
+    say(f"{SYM} - 19 RULES, 1 LONG per day at 9:15 open | {dates[0]:%d-%m-%Y} -> {dates[-1]:%d-%m-%Y} "
+        f"({len(dates)} trading days, 1-minute data) | Rs 50,000 per trade")
+    say("")
+    say("Day by day:  T = target hit, S = stop-loss hit, D = day end (closed at 3:29)")
+    say(f"{'Date':<7}{'Open':>8} " + "".join(f"{n:>3}" for n in range(1, 20)))
+    res = {n: [] for n in range(1, 20)}
+    for d in dates:
+        bars = days[d]
+        op = bars[0][1]
+        qty = int(BUDGET // op)
+        row = ""
+        for n in range(1, 20):
+            f = run(bars, 20 - n, n, False)[0]
+            g = qty * (f[3] - f[1])
+            res[n].append((f[4], g, charges(qty, f[1], f[3])))
+            row += f"{f[4][0]:>3}"
+        say(f"{d:%d-%m} {op:>8.1f} " + row)
+    say("")
+    say("Per rule (all days together):")
+    say(f"{'Rule':<5}{'TP Rs':>6}{'SL Rs':>6}{'Days':>6}{'TP hit':>8}{'SL hit':>8}{'Day end':>8}{'Win%':>6}"
+        f"{'Gross Rs':>10}{'Charges':>9}{'Net Rs':>9}")
+    best = None
+    for n in range(1, 20):
+        r = res[n]
+        g = sum(x[1] for x in r)
+        c = sum(x[2] for x in r)
+        w = sum(1 for x in r if x[1] - x[2] > 0)
+        say(f"{n:<5}{20 - n:>6}{n:>6}{len(r):>6}{sum(x[0] == 'TP' for x in r):>8}{sum(x[0] == 'SL' for x in r):>8}"
+            f"{sum(x[0] == 'DAY END' for x in r):>8}{w / len(r) * 100:>5.0f}%{g:>+10,.0f}{c:>9,.0f}{g - c:>+9,.0f}")
+        if best is None or g - c > best[1]:
+            best = (n, g - c)
+    say("")
+    say(f"Best rule over these days: Rule {best[0]} (TP Rs {20 - best[0]} / SL Rs {best[0]}) = Rs {best[1]:+,.0f}")
+    say("Win% = days with profit after charges. Charges ~Rs 62 per trade.")
+    tag = f"{SYM.lower()}_rules19_30days"
+    with open(tag + ".txt", "w") as fh:
+        fh.write("\n".join(OUT) + "\n")
+    say(f"Saved: {tag}.txt")
+
+
 def main():
+    if "month" in sys.argv[1:]:
+        return month()
     days = minute_bars()
     today = datetime.now(IST).date()
     if DAY:
