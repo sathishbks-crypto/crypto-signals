@@ -4,6 +4,7 @@ KPR MILL - INTRADAY +2% / -2% from the day's OPEN (last 1 year)
 
     python3 kpr_intraday.py
     python3 kpr_intraday.py sym=TCS        (any other NSE stock)
+    python3 kpr_intraday.py check          (last 60 days: 5-minute data vs 1-hour data)
 
 Rules
  - Day open = first price of the day (9:15).
@@ -52,9 +53,9 @@ def fetch(url):
     raise RuntimeError(f"download failed: {err}")
 
 
-def days():
+def days(interval="60m", rng="1y"):
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(SYM)}.NS"
-           f"?interval=60m&range=1y")
+           f"?interval={interval}&range={rng}")
     d = json.loads(fetch(url))["chart"]["result"][0]
     q = d["indicators"]["quote"][0]
     out = {}
@@ -122,7 +123,46 @@ def one_day(bars, sl, tp):
     return side, e, pts[-1], "DAY END"
 
 
+def check():
+    """same last ~60 days: 5-minute data (accurate) vs 1-hour data (used for the 1-year test)"""
+    d5 = days("5m", "60d")
+    d60 = days("60m", "1y")
+    common = sorted(set(d5) & set(d60))
+    say("")
+    say(f"{SYM} CHECK | {common[0]:%d-%m-%Y} -> {common[-1]:%d-%m-%Y} ({len(common)} days) | "
+        f"same rules, 5-minute data vs 1-hour data")
+    say("")
+    say(f"{'Method':<8}{'Data':<8}{'Trades':>7}{'TP hit':>8}{'SL hit':>8}{'Day end':>8}{'Win%':>6}{'Profit Rs':>11}")
+    for name, sl, tp in METHODS:
+        res = {}
+        for lab, data in (("5 min", d5), ("1 hour", d60)):
+            tr = {}
+            for d in common:
+                r = one_day(data[d], sl, tp)
+                if r:
+                    side, e, x, why = r
+                    tr[d] = (side, why, SIZE * side * (x - e) / e - charges(e, x))
+            res[lab] = tr
+            n = len(tr)
+            w = sum(1 for v in tr.values() if v[2] > 0)
+            say(f"{name:<8}{lab:<8}{n:>7}{sum(v[1] == 'TP' for v in tr.values()):>8}"
+                f"{sum(v[1] == 'SL' for v in tr.values()):>8}{sum(v[1] == 'DAY END' for v in tr.values()):>8}"
+                f"{(w / n * 100 if n else 0):>5.0f}%{sum(v[2] for v in tr.values()):>+11,.0f}")
+        a, b = res["5 min"], res["1 hour"]
+        diff = [d for d in common if (a.get(d) or (0, ""))[:2] != (b.get(d) or (0, ""))[:2]]
+        say(f"        days with a different result: {len(diff)}")
+        for d in diff:
+            f = lambda v: f"{'LONG' if v[0] == 1 else 'SHORT'} {v[1]} {v[2]:+,.0f}" if v else "no trade"
+            say(f"          {d:%d-%m}   5min: {f(a.get(d)):<22} 1hour: {f(b.get(d))}")
+        say("")
+    with open(f"{SYM.lower()}_check_result.txt", "w") as fh:
+        fh.write("\n".join(OUT) + "\n")
+    say(f"Saved: {SYM.lower()}_check_result.txt")
+
+
 def main():
+    if "check" in sys.argv[1:]:
+        return check()
     data = days()
     dates = sorted(data)
     say("")
