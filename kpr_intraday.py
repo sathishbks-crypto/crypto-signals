@@ -4,7 +4,8 @@ KPR MILL - INTRADAY +2% / -2% from the day's OPEN (last 1 year)
 
     python3 kpr_intraday.py
     python3 kpr_intraday.py sym=TCS        (any other NSE stock)
-    python3 kpr_intraday.py check          (last 60 days: 5-minute data vs 1-hour data)
+    python3 kpr_intraday.py check          (last 60 days on 5-minute data: report + every trade)
+    python3 kpr_intraday.py after          (last 60 days: after SL / TP, where did the price go?)
 
 Rules
  - Day open = first price of the day (9:15).
@@ -172,7 +173,101 @@ def check():
     say(f"Saved: {SYM.lower()}_check_result.txt")
 
 
+def after_entry(bars):
+    """entry like one_day; then for the rest of the day: when each level was first touched,
+    best / worst move and day-end move (all in % from entry, + = in favour of the trade)"""
+    op = bars[0][0]
+    up, dn = op * (1 + TRIG), op * (1 - TRIG)
+    pts = []
+    for b in bars:
+        pts.extend(path(*b))
+    side, k = None, 0
+    prev = pts[0]
+    for k in range(1, len(pts)):
+        px = pts[k]
+        lo, hi = min(prev, px), max(prev, px)
+        hu, hd = lo <= up <= hi or prev >= up, lo <= dn <= hi or prev <= dn
+        if hu or hd:
+            fu = (abs(up - prev) <= abs(dn - prev)) if (hu and hd) else hu
+            side = 1 if fu else -1
+            e = up if fu else dn
+            if (fu and prev > up) or (not fu and prev < dn):
+                e = prev
+            break
+        prev = px
+    if side is None:
+        return None
+    levels = {"+1": 0.01, "-0.5": -0.005, "-1": -0.01}
+    first = {}
+    best = worst = 0.0
+    prev = e
+    for n, px in enumerate(pts[k:]):
+        for name, lv in levels.items():
+            lvl = e * (1 + side * lv)
+            if name not in first and min(prev, px) <= lvl <= max(prev, px):
+                # inside one move both a stop and the target cannot be crossed (one direction only)
+                first[name] = n
+        mv = side * (px - e) / e * 100
+        best, worst = max(best, mv), min(worst, mv)
+        prev = px
+    close = side * (pts[-1] - e) / e * 100
+    return side, e, first, best, worst, close
+
+
+def story(first, sl):
+    s, t = first.get(sl), first.get("+1")
+    if s is None and t is None:
+        return "no SL/TP", ""
+    if t is None:
+        return "SL", "SL only"
+    if s is None:
+        return "TP", "TP only"
+    if s < t:
+        return "SL", "SL then TP"
+    if t < s:
+        return "TP", "TP then SL"
+    return "?", "same 5min"
+
+
+def after():
+    d5 = days("5m", "60d")
+    dates = sorted(d5)
+    rows = []
+    for d in dates:
+        r = after_entry(d5[d])
+        if r:
+            rows.append((d,) + r)
+    say("")
+    say(f"{SYM} - WHAT HAPPENED AFTER ENTRY (5-minute data) | {dates[0]:%d-%m-%Y} -> {dates[-1]:%d-%m-%Y}")
+    say("Best % = highest move in your favour that day after entry, Worst % = most against you,")
+    say("Close % = where it ended at 3:30 (all % of price from entry; + = good for the trade).")
+    say("")
+    say(f"{'Date':<6}{'Side':<6}{'Entry':>8}{'Best%':>7}{'Worst%':>7}{'Close%':>7}   {'A (SL 0.5 / TP 1)':<18}{'B (SL 1 / TP 1)':<18}")
+    for d, side, e, first, best, worst, close in rows:
+        a = story(first, "-0.5")[1] or "day end"
+        b = story(first, "-1")[1] or "day end"
+        say(f"{d:%d-%m} {'LONG' if side == 1 else 'SHORT':<6}{e:>8.1f}{best:>+7.2f}{worst:>+7.2f}{close:>+7.2f}   {a:<18}{b:<18}")
+    say("")
+    for name, sl in (("A (SL 0.5% / TP 1%)", "-0.5"), ("B (SL 1% / TP 1%)", "-1")):
+        st = [story(r[3], sl)[1] for r in rows]
+        say(f"{name}:")
+        for lab in ("TP only", "TP then SL", "SL only", "SL then TP", "day end", "same 5min"):
+            n = st.count(lab) + (st.count("") if lab == "day end" else 0)
+            if n:
+                say(f"   {lab:<12}{n:>4} trades")
+        say("")
+    say("TP only    = target hit, never came back to the stop that day")
+    say("TP then SL = target hit first, later the same day price also went back to the stop level")
+    say("SL only    = stop hit, never reached the target that day")
+    say("SL then TP = stop hit first, later the same day price turned and reached the target")
+    with open(f"{SYM.lower()}_after_result.txt", "w") as fh:
+        fh.write("\n".join(OUT) + "\n")
+    say(f"Saved: {SYM.lower()}_after_result.txt")
+
+
 def main():
+    if "after" in sys.argv[1:]:
+        return after()
     if "check" in sys.argv[1:]:
         return check()
     data = days()
