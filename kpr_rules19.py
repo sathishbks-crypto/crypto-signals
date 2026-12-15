@@ -6,6 +6,7 @@ KPR MILL - 19 RULES, LONG from the morning open (one day, 1-minute data)
     python3 kpr_rules19.py day=14-12-2026     (a chosen day, last 7 days only)
     python3 kpr_rules19.py sym=TCS            (another NSE stock)
     python3 kpr_rules19.py month              (last 30 days, every day + total per rule)
+    python3 kpr_rules19.py year               (last 1 year on 1-hour data: worst / guess / best)
 
 Rules (target / stop-loss in RUPEES per share, total always Rs 20):
     Rule 1 : TP Rs 19, SL Rs 1
@@ -184,7 +185,102 @@ def month():
     say(f"Saved: {tag}.txt")
 
 
+def hour_days():
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(SYM)}.NS"
+           f"?interval=60m&range=1y")
+    d = json.loads(fetch(url))["chart"]["result"][0]
+    q = d["indicators"]["quote"][0]
+    days = {}
+    for i, ts in enumerate(d.get("timestamp") or []):
+        o, h, l, c = q["open"][i], q["high"][i], q["low"][i], q["close"][i]
+        if None in (o, h, l, c) or o <= 0:
+            continue
+        dt = datetime.fromtimestamp(ts, IST)
+        days.setdefault(dt.date(), []).append((o, h, l, c))
+    return days
+
+
+def one_day_hours(bars, tp, sl):
+    """1-hour candles: returns (worst, guess, best) results, each (exit price, why), and ambiguous flag.
+    worst = stop counted first when both are inside the same hour, best = target first,
+    guess = by candle colour (green: open-low-high-close, red: open-high-low-close)."""
+    e = bars[0][0]
+    stop, targ = e - sl, e + tp
+    for o, h, l, c in bars:
+        hs, ht = l <= stop, h >= targ
+        if hs and ht:
+            first = None
+            for px in path(o, h, l, c):
+                if px <= stop:
+                    first = "SL"
+                    break
+                if px >= targ:
+                    first = "TP"
+                    break
+            g = (stop, "SL") if first == "SL" else (targ, "TP")
+            return (stop, "SL"), g, (targ, "TP"), True
+        if hs:
+            r = (min(o, stop), "SL")
+            return r, r, r, False
+        if ht:
+            r = (max(o, targ), "TP")
+            return r, r, r, False
+    r = (bars[-1][3], "DAY END")
+    return r, r, r, False
+
+
+def year():
+    days = hour_days()
+    today = datetime.now(IST).date()
+    dates = [d for d in sorted(days) if d < today and len(days[d]) >= 6]
+    say("")
+    say(f"{SYM} - 19 RULES, 1 LONG per day at 9:15 open | {dates[0]:%d-%m-%Y} -> {dates[-1]:%d-%m-%Y} "
+        f"({len(dates)} trading days, 1-HOUR data) | Rs 50,000 per trade")
+    say("1-hour data cannot show the order inside one hour. When TP and SL are both inside the same hour:")
+    say("  WORST = stop-loss counted first,  BEST = target counted first,  GUESS = by candle colour.")
+    say("  The real result is somewhere between WORST and BEST.")
+    say("")
+    say(f"{'Rule':<5}{'TP':>4}{'SL':>4}{'Days':>6}{'Unsure':>7}   {'GUESS: TP':>9}{'SL':>5}{'DE':>4}"
+        f"{'Net Rs':>10}   {'WORST Rs':>10}{'BEST Rs':>10}")
+    res = {}
+    for n in range(1, 20):
+        tp, sl = 20 - n, n
+        rows = []
+        for d in dates:
+            bars = days[d]
+            e = bars[0][0]
+            qty = int(BUDGET // e)
+            w, g, b, amb = one_day_hours(bars, tp, sl)
+            f = lambda r: qty * (r[0] - e) - charges(qty, e, r[0])
+            rows.append((d, f(w), f(g), f(b), g[1], amb))
+        res[n] = rows
+        say(f"{n:<5}{tp:>4}{sl:>4}{len(rows):>6}{sum(r[5] for r in rows):>7}   "
+            f"{sum(r[4] == 'TP' for r in rows):>9}{sum(r[4] == 'SL' for r in rows):>5}"
+            f"{sum(r[4] == 'DAY END' for r in rows):>4}{sum(r[2] for r in rows):>+10,.0f}   "
+            f"{sum(r[1] for r in rows):>+10,.0f}{sum(r[3] for r in rows):>+10,.0f}")
+    best = max(res, key=lambda n: sum(r[1] for r in res[n]))
+    say("")
+    say(f"Best rule even in the WORST case: Rule {best} (TP Rs {20 - best} / SL Rs {best}) = "
+        f"Rs {sum(r[1] for r in res[best]):+,.0f}")
+    show = sorted({best, 10})
+    say("")
+    say("Month by month, Net Rs (GUESS):")
+    say(f"{'Month':<9}" + "".join(f"{'Rule ' + str(n):>12}" for n in show))
+    months = sorted({r[0].strftime("%Y-%m") for r in res[1]})
+    for mo in months:
+        say(f"{mo:<9}" + "".join(f"{sum(r[2] for r in res[n] if r[0].strftime('%Y-%m') == mo):>+12,.0f}" for n in show))
+    say("")
+    say("Unsure = days where TP and SL were both inside the same hour (order not known).")
+    say("DE = day end (closed at the last price). Charges ~Rs 62 per trade included.")
+    tag = f"{SYM.lower()}_rules19_1year"
+    with open(tag + ".txt", "w") as fh:
+        fh.write("\n".join(OUT) + "\n")
+    say(f"Saved: {tag}.txt")
+
+
 def main():
+    if "year" in sys.argv[1:]:
+        return year()
     if "month" in sys.argv[1:]:
         return month()
     days = minute_bars()
