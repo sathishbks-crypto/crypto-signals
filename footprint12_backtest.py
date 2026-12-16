@@ -5,6 +5,7 @@ BITCOIN FOOTPRINT - ALL SETUPS, 2 YEARS, 10x  (new test, separate from the old o
     python3 footprint12_backtest.py              (last 730 days = 2 years)
     python3 footprint12_backtest.py days=365     (1 year)
     python3 footprint12_backtest.py random       (S11 Big trade vs random trades - uses saved data, fast)
+    python3 footprint12_backtest.py random start=2023-10-01 end=2024-03-31   (a chosen period, e.g. bull market)
 
 Better: run it in the background (it takes about 1 hour the first time):
     nohup python3 footprint12_backtest.py > fp12.log 2>&1 &
@@ -340,7 +341,7 @@ def random_check(C, T, sig, first, last):
     import random
     setup, tries = "S11 Big trade", 30
     say("")
-    say(f"{SYM} - S11 BIG TRADE vs RANDOM | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | BTC {C[0][1]:,.0f} -> {C[-1][4]:,.0f}")
+    say(f"{SYM} - S11 BIG TRADE vs RANDOM | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | {SYM[:-4]} {C[0][1]:,.0f} -> {C[-1][4]:,.0f}")
     say("Random = the same number of trades as S11, at random times (no footprint), same side, same exits,")
     say(f"same wallet rules. Done {tries} times. If S11 is really useful, it must beat almost all random tries.")
     say("")
@@ -371,6 +372,10 @@ def main():
     os.makedirs(CACHE, exist_ok=True)
     today = datetime.now(timezone.utc).date()
     days = [(today - timedelta(days=k)).isoformat() for k in range(DAYS, 0, -1)]
+    if "start" in ARGS:                                         # a chosen period, e.g. a bull market
+        d0 = datetime.strptime(ARGS["start"], "%Y-%m-%d").date()
+        d1 = datetime.strptime(ARGS.get("end", today.isoformat()), "%Y-%m-%d").date()
+        days = [(d0 + timedelta(days=k)).isoformat() for k in range((d1 - d0).days + 1)]
     C = []
     for n, d in enumerate(days, 1):
         t0 = time.time()
@@ -392,7 +397,7 @@ def main():
     if "random" in sys.argv[1:]:
         return random_check(C, T, sig, first, last)
     say("")
-    say(f"{SYM} FOOTPRINT - 11 SETUPS | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | BTC {C[0][1]:,.0f} -> {C[-1][4]:,.0f} | "
+    say(f"{SYM} FOOTPRINT - 11 SETUPS | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | {SYM[:-4]} {C[0][1]:,.0f} -> {C[-1][4]:,.0f} | "
         f"{len(C)} x 15m candles")
     say("Wallet $1000 | $10 per trade | 10x | LONG and SHORT separate | fees included")
     say("A: SL price 10% (-100%, -$10)  TP 10% (1:1) / 20% (1:2)   |   "
