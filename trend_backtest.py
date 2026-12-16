@@ -14,8 +14,8 @@ Rule (checked once a day, at the daily close, UTC):
    LONG only  : LONG above the average, no trade below
    SHORT only : SHORT below the average, no trade above
  Money: wallet $1000, the whole wallet is used as margin each time (profits are re-used),
- 1x, 3x and 5x leverage. If the price moves against the trade by 1/leverage (3x: 33%, 5x: 20%)
- the wallet is liquidated (LIQ). Fees 0.05% per side. Funding fees are not included.
+ 5x, 10x and 20x leverage. If the price moves against the trade by 1/leverage (5x: 20%, 10x: 10%,
+ 20x: 5%) the wallet is liquidated (LIQ). Fees 0.05% per side. Funding fees are not included.
  Two separate years are tested with a fresh $1000 each: the year before, and the last year.
  Compared with simply buying and holding BTC.
 
@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 ARGS = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
 SYM = ARGS.get("sym", "BTCUSDT").upper()
 SMAS = (20, 50, 100)
-LEVS = (1, 3, 5)
+LEVS = (5, 10, 20)
 FEE = 0.0005
 DAY = 86_400_000
 OUT = []
@@ -124,7 +124,7 @@ def main():
         say(f"=== {label}: {fmt(a0)} -> {fmt(b0 - 1)} | {SYM[:-4]} price {D[a0][1]:,.0f} -> {D[b0 - 1][4]:,.0f} | "
             f"BUY & HOLD (1x): $1000 -> ${bh:,.0f} ===")
         say(f"{'Average':<9}{'Mode':<12}{'Start':<12}{'Trades':>7}{'Win%':>6}"
-            + "".join(f"{str(lv) + 'x final $':>14}" for lv in LEVS) + f"{'1x max DD':>11}")
+            + "".join(f"{str(lv) + 'x final $':>16}" for lv in LEVS) + f"{'5x max DD':>11}")
         for n in SMAS:
             a = max(a0, n)
             if b0 - a < 30:
@@ -133,16 +133,16 @@ def main():
                 row, info = "", None
                 for lv in LEVS:
                     w, dd, tr, wi, liq = simulate(D, a, b0, n, mode, lv)
-                    row += f"{('LIQ ' + liq) if liq else f'{w:,.0f}':>14}"
-                    if lv == 1:
+                    row += f"{('LIQ ' + liq) if liq else f'{w:,.0f}':>16}"
+                    if lv == LEVS[0]:
                         info = (tr, wi, dd)
                 tr, wi, dd = info
                 say(f"{str(n) + ' days':<9}{mode:<12}{fmt(a):<12}{tr:>7}{(wi / tr * 100 if tr else 0):>5.0f}%"
                     + row + f"{dd:>10.0f}%")
             say("")
-    say("Trades = how many times a position was closed. Win% = closed trades in profit (1x).")
+    say("Trades = how many times a position was closed. Win% = closed trades in profit (5x).")
     say("LIQ = wallet liquidated (price moved 1/leverage against the trade) on that date.")
-    say("1x max DD = the biggest fall of the wallet from its top (1x).")
+    say("5x max DD = the biggest fall of the wallet from its top (5x). LIQ shows 100%.")
     say("Start = first day of trading (later if the average needs more days of history).")
     with open(f"trend_result_{SYM}.txt", "w") as f:
         f.write("\n".join(OUT) + "\n")
