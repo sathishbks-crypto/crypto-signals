@@ -6,6 +6,7 @@ BITCOIN FOOTPRINT - ALL SETUPS, 2 YEARS, 10x  (new test, separate from the old o
     python3 footprint12_backtest.py days=365     (1 year)
     python3 footprint12_backtest.py random       (S11 Big trade vs random trades - uses saved data, fast)
     python3 footprint12_backtest.py random start=2023-10-01 end=2024-03-31   (a chosen period, e.g. bull market)
+    python3 footprint12_backtest.py trend=100    (S11 only in the direction of the 100-day average trend)
 
 Better: run it in the background (it takes about 1 hour the first time):
     nohup python3 footprint12_backtest.py > fp12.log 2>&1 &
@@ -44,7 +45,7 @@ Entry at the next candle's open. No time limit. LONG and SHORT tested separately
 $1000 wallet: a new trade only if there is free money (open trades x $10 <= wallet).
 Fees 0.05% per side. If SL and TP are inside the same 15 minutes, SL is counted.
 """
-import heapq, io, json, os, sys, time, zipfile, urllib.request, urllib.error
+import heapq, io, json, os, sys, time, zipfile, urllib.request, urllib.error, urllib.parse
 from array import array
 from datetime import datetime, timedelta, timezone
 
@@ -368,6 +369,72 @@ def random_check(C, T, sig, first, last):
     say(f"Saved: footprint12_random_{SYM}.txt")
 
 
+def daily_trend(C, n):
+    """{UTC day start ms: +1 if yesterday's close > its n-day average, -1 if below} (Binance daily candles)"""
+    start = C[0][0] - (n + 5) * 86_400_000
+    url = ("https://fapi.binance.com/fapi/v1/klines?" +
+           urllib.parse.urlencode({"symbol": SYM, "interval": "1d", "startTime": start,
+                                   "endTime": C[-1][0] + 86_400_000, "limit": 1500}))
+    with urllib.request.urlopen(url, timeout=60) as r:
+        k = json.loads(r.read())
+    t = [int(x[0]) for x in k]
+    c = [float(x[4]) for x in k]
+    out = {}
+    for i in range(n + 1, len(k)):
+        avg = sum(c[i - 1 - n:i - 1]) / n
+        out[t[i]] = 1 if c[i - 1] > avg else -1
+    return out
+
+
+def trend_check(C, T, sig, first, last, n):
+    """S11 Big trade with a trend filter: SHORT only when the price is below its n-day average,
+    LONG only when above. Compared with S11 without the filter and with random trades (same filter)."""
+    import random
+    setup, tries = "S11 Big trade", 30
+    try:
+        tr = daily_trend(C, n)
+    except Exception as e:
+        print(f"Could not download Binance daily candles: {e}")
+        return
+    day = lambda i: C[i][0] - C[i][0] % 86_400_000
+    ok = lambda i, side: tr.get(day(i)) == side
+    sigf = [s for s in sig if s[1] != setup or ok(s[0], s[2])]
+    down = sum(1 for d in {day(i) for i in range(len(C))} if tr.get(d) == -1)
+    alld = len({day(i) for i in range(len(C))})
+    say("")
+    say(f"{SYM} - S11 BIG TRADE + {n}-DAY TREND FILTER | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | "
+        f"{SYM[:-4]} {C[0][1]:,.0f} -> {C[-1][4]:,.0f}")
+    say(f"Filter: SHORT only when yesterday's close is BELOW its {n}-day average, LONG only when ABOVE.")
+    say(f"Days below the average: {down} of {alld}. Random = same number of trades, random times, same filter, "
+        f"{tries} tries.")
+    say("")
+    say(f"{'Side':<6}{'Exit':<7}{'S11 no filter $':>16}{'S11+trend $':>13}{'Trades':>8}{'Random+trend avg':>18}"
+        f"{'Random beat':>13}")
+    for side, sname in ((1, "LONG"), (-1, "SHORT")):
+        n_sig = sum(1 for s in sigf if s[1] == setup and s[2] == side)
+        pool = [i for i in range(LOOK + 2, len(C)) if ok(i, side)]
+        for rname, sl, tp in EXITS:
+            plain = WALLET + run(C, T, sig, setup, side, sl, tp)["net"]
+            r = run(C, T, sigf, setup, side, sl, tp)
+            filt = WALLET + r["net"]
+            vals = []
+            if n_sig and len(pool) >= n_sig:
+                for k in range(tries):
+                    rnd = random.Random(1000 * k + side + 7)
+                    idx = sorted(rnd.sample(pool, n_sig))
+                    vals.append(WALLET + run(C, T, [(i, "R", side) for i in idx], "R", side, sl, tp)["net"])
+            avg = sum(vals) / len(vals) if vals else WALLET
+            beat = f"{sum(1 for v in vals if v >= filt)} of {len(vals)}" if vals else "-"
+            say(f"{sname:<6}{rname:<7}{plain:>16,.0f}{filt:>13,.0f}{r['TP'] + r['SL'] + r['OPEN']:>8}{avg:>18,.0f}"
+                f"{beat:>13}")
+        say("")
+    say("S11 no filter = old result. S11+trend = only trades in the direction of the trend.")
+    say("Random beat = random tries (with the same filter) that did as well as or better than S11+trend.")
+    with open(f"footprint12_trend_{SYM}.txt", "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    say(f"Saved: footprint12_trend_{SYM}.txt")
+
+
 def main():
     os.makedirs(CACHE, exist_ok=True)
     today = datetime.now(timezone.utc).date()
@@ -394,6 +461,8 @@ def main():
     T = Table([r[2] for r in C], [r[3] for r in C])
     first = datetime.fromtimestamp(C[0][0] / 1000, IST)
     last = datetime.fromtimestamp(C[-1][0] / 1000, IST)
+    if "trend" in ARGS:
+        return trend_check(C, T, sig, first, last, int(ARGS["trend"]))
     if "random" in sys.argv[1:]:
         return random_check(C, T, sig, first, last)
     say("")
