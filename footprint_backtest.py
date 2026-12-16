@@ -17,6 +17,8 @@ How it works
                           candle makes a new 20-candle LOW  but delta is POSITIVE (sellers weak) -> LONG
     S2 ABSORPTION       : new 20-candle LOW, very big selling (delta <= -1.5 x normal) but the candle
                           closes in its upper part (sellers absorbed) -> LONG   (mirror at the high -> SHORT)
+    S0 NO FOOTPRINT     : baseline for comparison - a LONG and a SHORT every hour, no footprint at all.
+                          A footprint setup is only useful if it beats this.
     S3 STACKED IMBALANCE: 3+ price levels in a row where buyers are 3x sellers, candle closes near its
                           high -> LONG   (mirror for sellers -> SHORT)
  4. Every signal = a new $10 trade (margin), entry at the next candle's open.
@@ -168,6 +170,9 @@ def signals(c15):
         rng = h - l
         pos = (c - l) / rng if rng > 0 else 0.5
         te = t + M15                                            # enter at next candle open
+        if t % (4 * M15) == 0:                                  # baseline: a trade every hour, no footprint
+            sig.append((te, "S0 No footprint", 1))
+            sig.append((te, "S0 No footprint", -1))
         if h >= hh and c > o and d < 0:
             sig.append((te, "S1 Delta divergence", -1))
         if l <= ll and c < o and d > 0:
@@ -250,7 +255,7 @@ def main():
     say(f"{'Setup':<22}{'Side':<6}{'Lev':>4}{'Ratio':>6}{'Trades':>7}{'TP':>5}{'SL':>5}{'Open':>5}{'Win%':>6}"
         f"{'Net $':>9}{'Per trade':>10}")
     allrows = []
-    for setup in ("S1 Delta divergence", "S2 Absorption", "S3 Stacked imbalance"):
+    for setup in ("S0 No footprint", "S1 Delta divergence", "S2 Absorption", "S3 Stacked imbalance"):
         for ename, lev, tpx in EXITS:
             tr = simulate(m1, idx, c15, sig, setup, lev, tpx)
             ratio = f"1:{tpx:.0f}"
