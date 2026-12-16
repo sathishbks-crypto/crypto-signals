@@ -4,6 +4,7 @@ BITCOIN FOOTPRINT - ALL SETUPS, 2 YEARS, 10x  (new test, separate from the old o
 
     python3 footprint12_backtest.py              (last 730 days = 2 years)
     python3 footprint12_backtest.py days=365     (1 year)
+    python3 footprint12_backtest.py random       (S11 Big trade vs random trades - uses saved data, fast)
 
 Better: run it in the background (it takes about 1 hour the first time):
     nohup python3 footprint12_backtest.py > fp12.log 2>&1 &
@@ -334,6 +335,38 @@ def run(C, T, sig, setup, side, sl, tp):
     return res
 
 
+def random_check(C, T, sig, first, last):
+    """S11 Big trade vs RANDOM trades: same number of trades, same side, same exits, 30 random tries"""
+    import random
+    setup, tries = "S11 Big trade", 30
+    say("")
+    say(f"{SYM} - S11 BIG TRADE vs RANDOM | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | BTC {C[0][1]:,.0f} -> {C[-1][4]:,.0f}")
+    say("Random = the same number of trades as S11, at random times (no footprint), same side, same exits,")
+    say(f"same wallet rules. Done {tries} times. If S11 is really useful, it must beat almost all random tries.")
+    say("")
+    say(f"{'Side':<6}{'Exit':<7}{'S11 wallet $':>13}{'Random avg $':>14}{'Random worst':>13}{'Random best':>12}"
+        f"{'Random beat S11':>17}")
+    for side, sname in ((1, "LONG"), (-1, "SHORT")):
+        n = sum(1 for s in sig if s[1] == setup and s[2] == side)
+        for rname, sl, tp in EXITS:
+            s11 = WALLET + run(C, T, sig, setup, side, sl, tp)["net"]
+            vals = []
+            for k in range(tries):
+                rnd = random.Random(1000 * k + side + 7)
+                idx = sorted(rnd.sample(range(LOOK + 2, len(C)), n))
+                rs = [(i, "R", side) for i in idx]
+                vals.append(WALLET + run(C, T, rs, "R", side, sl, tp)["net"])
+            beat = sum(1 for v in vals if v >= s11)
+            say(f"{sname:<6}{rname:<7}{s11:>13,.0f}{sum(vals) / tries:>14,.0f}{min(vals):>13,.0f}{max(vals):>12,.0f}"
+                f"{str(beat) + ' of ' + str(tries):>17}")
+        say("")
+    say("Random beat S11 = how many of the random tries did as well as or better than S11.")
+    say("0-1 of 30 -> S11 is probably really better. 10+ of 30 -> S11 is no better than luck / market direction.")
+    with open(f"footprint12_random_{SYM}.txt", "w") as f:
+        f.write("\n".join(OUT) + "\n")
+    say(f"Saved: footprint12_random_{SYM}.txt")
+
+
 def main():
     os.makedirs(CACHE, exist_ok=True)
     today = datetime.now(timezone.utc).date()
@@ -356,6 +389,8 @@ def main():
     T = Table([r[2] for r in C], [r[3] for r in C])
     first = datetime.fromtimestamp(C[0][0] / 1000, IST)
     last = datetime.fromtimestamp(C[-1][0] / 1000, IST)
+    if "random" in sys.argv[1:]:
+        return random_check(C, T, sig, first, last)
     say("")
     say(f"{SYM} FOOTPRINT - 11 SETUPS | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | BTC {C[0][1]:,.0f} -> {C[-1][4]:,.0f} | "
         f"{len(C)} x 15m candles")
