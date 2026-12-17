@@ -1,12 +1,14 @@
-# S11 "Big trade" only | 5x | wallet $2000 | $50 per trade | last 2 years | SHORT | 4 exit methods, reported separately
+# S11 "Big trade" only | 5x | wallet $2000 | $50 per trade (change with margin=10) | last 2 years | SHORT | 4 exit methods, reported separately
 # A = SL/TP in margin ROI: SL -100% of margin (price move 100/5 = 20%), TP +100% (1:1) or +200% (1:2) (price 20% / 40%)
 # B = SL/TP in price: SL 2.5% (-12.5% of margin), TP 2.5% (1:1) or 5% (1:2)
 # Uses footprint12_backtest.py (same folder) for data, signals and trade engine.
 from datetime import datetime, timedelta, timezone
-import os
+import os, sys
 import footprint12_backtest as fp
 
-fp.WALLET, fp.MARGIN, fp.LEV = 2000.0, 50.0, 5
+ARGS = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
+MARGIN = float(ARGS.get("margin", 50))   # e.g. python3 bigtrade_5x_2yr.py margin=10
+fp.WALLET, fp.MARGIN, fp.LEV = 2000.0, MARGIN, 5
 SETUP, SIDE = "S11 Big trade", -1
 LEV = fp.LEV
 EXITS = (
@@ -38,7 +40,7 @@ def main():
     first = datetime.fromtimestamp(C[0][0] / 1000, fp.IST)
     last = datetime.fromtimestamp(C[-1][0] / 1000, fp.IST)
     print()
-    print(f"S11 BIG TRADE | SHORT | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | Wallet $2000 | $50 per trade | 5x | fees included")
+    print(f"S11 BIG TRADE | SHORT | {first:%d-%m-%Y} -> {last:%d-%m-%Y} | Wallet $2000 | ${MARGIN:.0f} per trade | 5x | fees included")
     print("=" * 92)
     lines = []
     for name, sl, tp in EXITS:
@@ -53,9 +55,9 @@ def main():
         for b in block:
             print(b)
         lines += block
-    with open(f"bigtrade_5x_2yr_result.txt", "w") as f:
+    with open(f"bigtrade_5x_2yr_result_margin{MARGIN:.0f}.txt", "w") as f:
         f.write("\n".join(lines) + "\n")
-    print("\nSaved: bigtrade_5x_2yr_result.txt")
+    print(f"\nSaved: bigtrade_5x_2yr_result_margin{MARGIN:.0f}.txt")
 
 if __name__ == "__main__":
     main()
